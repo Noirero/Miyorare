@@ -891,9 +891,14 @@
 	<string name="note_space_expired">Buka kembali judul di ruang bacanya sebelum menyunting catatan.</string>
 	<string name="reading_note_title">Catatan</string>
 	<string name="note_migration_blocked">Migrasi dihentikan karena ada catatan yang tidak dapat dicocokkan dengan tujuan secara aman.</string>
-	<string name="backup_private_notes_choice">Pilih apakah berkas cadangan ini akan memuat catatan Private.</string>
-	<string name="backup_without_private_notes">Tanpa catatan Private</string>
-	<string name="backup_include_private_notes">Sertakan catatan Private</string>
+	<string name="backup_private_notes_choice">Pilih apakah berkas cadangan ini akan memuat catatan dan rating bab Private.</string>
+	<string name="backup_without_private_notes">Tanpa catatan dan rating Private</string>
+	<string name="backup_include_private_notes">Sertakan catatan dan rating Private</string>
+	<string name="backup_chapter_ratings_skipped">Rating bab tetap di perangkat ini karena babnya tidak dapat diekspor: %1$d.</string>
+	<string name="restore_chapter_ratings_skipped">Rating bab dilewati karena rating atau identitas bab tidak dapat diverifikasi: %1$d.</string>
+	<string name="restore_legacy_private_ratings_skipped">Rating bab lama dilewati karena cadangan tidak mencantumkan ruangnya: %1$d.</string>
+	<string name="restore_group_tracking_conflicts">Tautan pelacak yang ada dipertahankan karena cadangan mengarah ke judul lain: %1$d.</string>
+	<string name="confirm_tracker_score">Pakai skor pelacak saat ini</string>
 	<string name="backup_private_notes_expired">Pencadangan dibatalkan karena sesi Private tidak lagi aktif. Buka Private dan coba lagi.</string>
 	<string name="sync_content_notes">Catatan bacaan Normal</string>
 </resources>

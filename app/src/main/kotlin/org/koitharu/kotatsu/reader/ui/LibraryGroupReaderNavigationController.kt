@@ -189,6 +189,7 @@ internal class LibraryGroupReaderNavigationController private constructor(
 			.branch(target.chapter.branch)
 			.state(ReaderState(target.chapter.id, page = 0, scroll = 0))
 			.libraryGroup(targetGroupId, favouriteSpace.dbValue)
+			.ratingSpace(viewModel.ratingSpace.takeIf { viewModel.chapterRatingsAllowed })
 		viewModel.isIncognitoMode.value?.let { builder.incognito(it) }
 		if (viewModel.isPeekMode.value) builder.peek()
 		activity.startActivity(builder.build().intent)

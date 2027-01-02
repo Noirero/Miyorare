@@ -125,6 +125,25 @@ class SyncMergerTest {
 	}
 
 	@Test
+	fun `tracking progress and confirmed score merge independently`() {
+		val baseline = ScrobblingBackup(1, 2, MANGA_ID, 3, chapter = 10, rating = 0.8f, scoreAccountId = 11, scoreUpdatedAt = 300)
+		val oldReplay = baseline.copy(chapter = 20, rating = 0.2f, scoreAccountId = null, scoreUpdatedAt = 0)
+		val result = SyncMerger.mergeScrobblings(listOf(baseline), listOf(oldReplay)).single()
+		assertEquals(20, result.chapter)
+		assertEquals(0.8f, result.rating)
+		assertEquals(300L, result.scoreUpdatedAt)
+		val cleared = baseline.copy(chapter = 5, rating = 0f, scoreUpdatedAt = 400)
+		val merged = SyncMerger.mergeScrobblings(listOf(result), listOf(cleared)).single()
+		assertEquals(20, merged.chapter)
+		assertEquals(0f, merged.rating)
+		assertEquals(400L, merged.scoreUpdatedAt)
+		val otherAccount = cleared.copy(scoreAccountId = 22, rating = 0.4f)
+		assertNull(SyncMerger.mergeScrobblings(listOf(result), listOf(otherAccount)).single().rating)
+		assertEquals(SyncSnapshot.TRACKING_SCORE_SCHEMA_VERSION, SyncSnapshot(scrobblings = listOf(merged)).withNoteWireVersion().schemaVersion)
+		assertEquals(SyncSnapshot.FEED_SCHEMA_VERSION, SyncSnapshot().withNoteWireVersion().schemaVersion)
+	}
+
+	@Test
 	fun `shared titles retain Normal membership without unowned personal data on Drive`() {
 		val snapshot = SyncSnapshot(
 			favourites = listOf(favourite(0)),

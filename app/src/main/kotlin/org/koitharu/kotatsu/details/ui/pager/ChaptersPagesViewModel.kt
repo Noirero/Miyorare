@@ -107,9 +107,12 @@ abstract class ChaptersPagesViewModel(
     private val localContentReader: LocalContentReader,
 	private val chapterListOptionsStore: ChapterListOptionsStore? = null,
 	val chapterNotesAllowed: Boolean = true,
+	ratingRouteSpace: FavouriteSpace? = null,
 ) : BaseViewModel() {
 
 	val bookmarkAccess = bookmarksRepository.access(favouriteSpace)
+	val ratingSpace = ratingRouteSpace?.takeIf { it == favouriteSpace }
+	val chapterRatingsAllowed get() = ratingSpace != null && bookmarkAccess.validForRating()
 	val mangaDetails = MutableStateFlow<MangaDetails?>(null)
 
 	val chapterPersonalEditor = MutableStateFlow<ChapterListItem?>(null)
@@ -125,17 +128,27 @@ abstract class ChaptersPagesViewModel(
 			chapterPersonalEditor.value = null
 			chapterPersonalMangaId = null
 		}
+		if (ratingSpace == FavouriteSpace.PRIVATE) launchJob {
+			bookmarkAccess.observeRatings(flowOf(true), false).first { !it }
+			chapterPersonalLoadJob?.cancel()
+			chapterPersonalEditor.value = null
+			chapterPersonalMangaId = null
+		}
 	}
 
 	fun editChapterPersonal(item: ChapterListItem) {
+		if (!chapterNotesAllowed && !chapterRatingsAllowed) return
 		if (isSavingChapterPersonal.value || item.personalKey.source.isBlank() || item.personalKey.url.isBlank()) return
 		val mangaId = mangaDetails.value?.id ?: return
+		val canRate = chapterRatingsAllowed
 		chapterPersonalLoadJob?.cancel()
 		chapterPersonalLoadJob = launchJob {
-			val metadata = chapterPersonalRepository.get(mangaId, item.personalKey, bookmarkAccess, chapterNotesAllowed)
-			if (mangaDetails.value?.id != mangaId) return@launchJob
+			val metadata = chapterPersonalRepository.get(
+				mangaId, item.personalKey, bookmarkAccess, chapterNotesAllowed, canRate,
+			)
+			if (mangaDetails.value?.id != mangaId || (canRate && !chapterRatingsAllowed)) return@launchJob
 			chapterPersonalMangaId = mangaId
-			chapterPersonalEditor.value = item.copy(personalMetadata = metadata)
+			chapterPersonalEditor.value = item.copy(personalMetadata = metadata, ratingsAllowed = canRate)
 		}
 	}
 
@@ -159,6 +172,8 @@ abstract class ChaptersPagesViewModel(
 					manga, item.personalKey, rating, note, bookmarkAccess,
 					ratingChanged = rating != item.personalMetadata.rating,
 					notesAllowed = chapterNotesAllowed,
+					ratingsAllowed = item.ratingsAllowed,
+					noteChanged = note?.trim()?.takeIf(String::isNotEmpty) != item.personalMetadata.note,
 				)
 				chapterPersonalEditor.value = null
 				chapterPersonalMangaId = null
@@ -364,7 +379,7 @@ abstract class ChaptersPagesViewModel(
 
 	private val chapterPersonalMetadata = mangaDetails.map { it?.id }.distinctUntilChanged()
 		.flatMapLatest { id ->
-			if (id != null) chapterPersonalRepository.observe(id, bookmarkAccess, chapterNotesAllowed)
+			if (id != null) chapterPersonalRepository.observe(id, bookmarkAccess, chapterNotesAllowed, ratingSpace != null)
 			else flowOf(emptyMap())
 		}.withErrorHandling()
 
@@ -412,9 +427,14 @@ abstract class ChaptersPagesViewModel(
 		chapterPersonalMetadata,
 	) { mapped, options, query, activeDownloads, personalMetadata ->
 		val (list, hasReadingPosition) = mapped
+		val canRate = chapterRatingsAllowed
 		val collection = list.map { item ->
 			val metadata = personalMetadata[item.personalKey] ?: ChapterPersonalMetadata()
-			if (item.personalMetadata == metadata) item else item.copy(personalMetadata = metadata)
+			if (item.personalMetadata == metadata && item.ratingsAllowed == canRate && item.notesAllowed == chapterNotesAllowed) {
+				item
+			} else {
+				item.copy(personalMetadata = metadata, ratingsAllowed = canRate, notesAllowed = chapterNotesAllowed)
+			}
 		}
 			.applyChapterOptions(options)
 		val filtered = collection.filterChapterSearch(query.first, query.second)

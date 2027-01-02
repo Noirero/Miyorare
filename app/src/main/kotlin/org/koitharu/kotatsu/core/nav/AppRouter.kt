@@ -220,14 +220,14 @@ class AppRouter private constructor(
 
     fun openSearch(source: MangaSource, query: String) = openList(source, MangaListFilter(query = query), null)
 
-    fun openDetails(manga: Manga) {
+    fun openDetails(manga: Manga, ratingSpace: FavouriteSpace? = null) {
         val context = contextOrNull() ?: return
-        val intent = detailsIntent(context, manga, resolveFavouriteSpace())
+        val intent = RatingRoute.attach(detailsIntent(context, manga, resolveFavouriteSpace()), ratingSpace)
         startActivity(intent)
     }
 
-    fun openDetails(mangaId: Long) {
-        startActivity(detailsIntent(contextOrNull() ?: return, mangaId, resolveFavouriteSpace()))
+    fun openDetails(mangaId: Long, ratingSpace: FavouriteSpace? = null) {
+        startActivity(RatingRoute.attach(detailsIntent(contextOrNull() ?: return, mangaId, resolveFavouriteSpace()), ratingSpace))
     }
 
     fun openDetails(link: Uri) {
@@ -238,10 +238,11 @@ class AppRouter private constructor(
         )
     }
 
-    fun openReader(manga: Manga, anchor: View? = null) {
+    fun openReader(manga: Manga, anchor: View? = null, ratingSpace: FavouriteSpace? = null) {
         openReader(
             ReaderIntent.Builder(contextOrNull() ?: return)
                 .manga(manga)
+                .ratingSpace(ratingSpace)
                 .build(),
             anchor,
         )
@@ -454,10 +455,10 @@ class AppRouter private constructor(
 
     fun openReaderTapGridSettings() = startActivity(ReaderTapGridConfigActivity::class.java)
 
-    fun openScrobblerSettings(scrobbler: ScrobblerService) {
+    fun openScrobblerSettings(scrobbler: ScrobblerService, ratingSpace: FavouriteSpace? = null) {
         startActivity(
-            Intent(contextOrNull() ?: return, ScrobblerConfigActivity::class.java)
-                .putExtra(KEY_ID, scrobbler.id),
+            RatingRoute.attach(Intent(contextOrNull() ?: return, ScrobblerConfigActivity::class.java)
+                .putExtra(KEY_ID, scrobbler.id), ratingSpace),
         )
     }
 
@@ -687,9 +688,10 @@ class AppRouter private constructor(
         }.showDistinct()
     }
 
-    fun showScrobblingSelectorSheet(manga: Manga, scrobblerService: ScrobblerService?) {
+    fun showScrobblingSelectorSheet(manga: Manga, scrobblerService: ScrobblerService?, ratingSpace: FavouriteSpace? = null) {
         ScrobblingSelectorSheet().withArgs(2) {
             putParcelable(KEY_MANGA, ParcelableManga(manga))
+            if (ratingSpace != null) RatingRoute.setProof(this, ratingSpace)
             if (scrobblerService != null) {
                 putInt(KEY_ID, scrobblerService.id)
             }

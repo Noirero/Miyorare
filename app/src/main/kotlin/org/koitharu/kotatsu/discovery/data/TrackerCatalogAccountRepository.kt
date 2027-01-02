@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.discovery.data
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,9 +17,12 @@ import org.koitharu.kotatsu.discovery.domain.CatalogTrackingDraft
 import org.koitharu.kotatsu.discovery.domain.CatalogTrackingEntry
 import org.koitharu.kotatsu.discovery.domain.TrackerCatalogKey
 import org.koitharu.kotatsu.discovery.domain.catalogSupportedTrackingStatuses
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.parsers.util.await
 import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
+import org.koitharu.kotatsu.scrobbling.common.data.TrackerAccountRequest
+import org.koitharu.kotatsu.scrobbling.common.data.bindTrackerAccount
 import org.koitharu.kotatsu.scrobbling.common.domain.ScrobblerRepositoryMap
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerType
@@ -59,7 +64,8 @@ class TrackerCatalogAccountRepository @Inject constructor(
 	@ScrobblerType(ScrobblerService.MANGABAKA) private val mangaBakaHttp: OkHttpClient,
 ) {
 	private val lock = Any()
-	private val remoteState = EnumMap<ScrobblerService, MutableMap<Long, CatalogTrackingEntry?>>(ScrobblerService::class.java)
+	private data class AccountTracking(val accountId: Long, val entries: MutableMap<Long, CatalogTrackingEntry?> = LinkedHashMap())
+	private val remoteState = EnumMap<ScrobblerService, AccountTracking>(ScrobblerService::class.java)
 
 	fun snapshot(service: ScrobblerService): CatalogAccountState {
 		val repository = repositories[service]
@@ -95,97 +101,126 @@ class TrackerCatalogAccountRepository @Inject constructor(
 
 	suspend fun knownTracking(service: ScrobblerService): Map<Long, CatalogTrackingEntry> {
 		if (!repositories[service].isAuthorized) return emptyMap()
+		val accountId = repositories[service].cachedUser?.id
 		val result = LinkedHashMap<Long, CatalogTrackingEntry>()
 		database.getScrobblingDao().observe(service.id).first().forEach { row ->
-			result[row.targetId] = row.toCatalogTrackingEntry(service)
+			if (!database.getPrivateFavouritesDao().isPrivateOnly(row.mangaId)) {
+				result[row.targetId] = row.toCatalogTrackingEntry(service)
+			}
 		}
 		synchronized(lock) {
-			remoteState[service]?.forEach { (targetId, entry) ->
+			remoteState[service]?.takeIf { it.accountId == accountId }?.entries?.forEach { (targetId, entry) ->
 				if (entry == null) result.remove(targetId) else result[targetId] = entry
 			}
 		}
-		return result
+		return result.takeIf { accountId == repositories[service].cachedUser?.id && repositories[service].isAuthorized }.orEmpty()
 	}
 
 	suspend fun tracking(key: TrackerCatalogKey): CatalogTrackingEntry? {
 		requireSupported(key.service)
 		requireAuthorized(key.service)
-		val entry = when (key.service) {
-			ScrobblerService.ANILIST -> readAniList(key)
-			ScrobblerService.MAL -> readMAL(key)
-			ScrobblerService.KITSU -> readKitsu(key)
-			ScrobblerService.MANGABAKA -> readMangaBaka(key)
-			else -> error("Unsupported Tracker Home account service ${key.service}")
+		val account = repositories[key.service].cachedUser ?: repositories[key.service].loadUser()
+		val entry = withContext(TrackerAccountRequest(account.id)) {
+			when (key.service) {
+				ScrobblerService.ANILIST -> readAniList(key)
+				ScrobblerService.MAL -> readMAL(key)
+				ScrobblerService.KITSU -> readKitsu(key)
+				ScrobblerService.MANGABAKA -> readMangaBaka(key)
+				else -> error("Unsupported Tracker Home account service ${key.service}")
+			}
 		}
-		remember(key.service, key.remoteId.toLong(), entry)
+		if (repositories[key.service].cachedUser?.id != account.id) throw CatalogAccountUnauthorizedException(key.service)
+		remember(key.service, account.id, key.remoteId.toLong(), entry)
 		return entry
 	}
-
-	/** Backward-compatible quick add; the Tracker Home UI now uses [saveTracking] with an editor. */
-	suspend fun addTracking(key: TrackerCatalogKey): CatalogTrackingEntry =
-		saveTracking(key, CatalogTrackingDraft(), existing = null)
 
 	suspend fun saveTracking(
 		key: TrackerCatalogKey,
 		draft: CatalogTrackingDraft,
 		existing: CatalogTrackingEntry?,
+		scoreOrigin: FavouriteSpace? = null,
+		expectedAccountId: Long? = null,
 	): CatalogTrackingEntry {
+		require(scoreOrigin == FavouriteSpace.NORMAL)
 		requireSupported(key.service)
 		requireAuthorized(key.service)
+		val account = repositories[key.service].cachedUser ?: repositories[key.service].loadUser()
+		if (account.id != expectedAccountId) throw CatalogAccountUnauthorizedException(key.service)
 		require(draft.status in catalogSupportedTrackingStatuses(key.service)) { "Unsupported ${key.service} status ${draft.status}" }
-		val remoteExisting = existing ?: tracking(key)
-		val entry = when (key.service) {
-			ScrobblerService.ANILIST -> saveAniList(key, draft, remoteExisting)
-			ScrobblerService.MAL -> saveMAL(key, draft)
-			ScrobblerService.KITSU -> saveKitsu(key, draft, remoteExisting)
-			ScrobblerService.MANGABAKA -> saveMangaBaka(key, draft, remoteExisting)
-			else -> error("Unsupported Tracker Home account service ${key.service}")
+		val editedScore = draft.rating.takeIf { it != (existing?.rating ?: 0f) }
+		val remoteExisting = tracking(key)
+		check(remoteExisting?.entryId == existing?.entryId &&
+			(editedScore == null || remoteExisting?.rating == existing?.rating)
+		) { "The tracked entry changed; reopen the editor" }
+		val startedAt = System.currentTimeMillis()
+		require(repositories[key.service].cachedUser?.id == account.id)
+		val entry = withContext(TrackerAccountRequest(account.id)) {
+			when (key.service) {
+				ScrobblerService.ANILIST -> saveAniList(key, draft, remoteExisting, editedScore)
+				ScrobblerService.MAL -> saveMAL(key, draft, editedScore)
+				ScrobblerService.KITSU -> saveKitsu(key, draft, remoteExisting, editedScore)
+				ScrobblerService.MANGABAKA -> saveMangaBaka(key, draft, remoteExisting, editedScore)
+				else -> error("Unsupported Tracker Home account service ${key.service}")
+			}
 		}
-		syncPersistedAssociations(entry)
-		remember(key.service, key.remoteId.toLong(), entry)
+		require(repositories[key.service].cachedUser?.id == account.id)
+		syncPersistedAssociations(entry, account.id, startedAt, editedScore != null)
+		remember(key.service, account.id, key.remoteId.toLong(), entry)
 		return entry
 	}
 
-	suspend fun removeTracking(key: TrackerCatalogKey, existing: CatalogTrackingEntry?) {
+	suspend fun removeTracking(
+		key: TrackerCatalogKey, existing: CatalogTrackingEntry?, scoreOrigin: FavouriteSpace?, expectedAccountId: Long?,
+	) {
+		require(scoreOrigin == FavouriteSpace.NORMAL)
 		requireSupported(key.service)
 		requireAuthorized(key.service)
-		val entry = existing ?: tracking(key) ?: return
-		when (key.service) {
-			ScrobblerService.ANILIST -> removeAniList(entry)
-			ScrobblerService.MAL -> removeMAL(key)
-			ScrobblerService.KITSU -> removeKitsu(entry)
-			ScrobblerService.MANGABAKA -> removeMangaBaka(key)
-			else -> error("Unsupported Tracker Home account service ${key.service}")
+		val accountId = (repositories[key.service].cachedUser ?: repositories[key.service].loadUser()).id
+		if (accountId != expectedAccountId) throw CatalogAccountUnauthorizedException(key.service)
+		val entry = tracking(key) ?: return
+		check(existing?.entryId == entry.entryId) { "The tracked entry changed; reopen the editor" }
+		require(repositories[key.service].cachedUser?.id == accountId)
+		withContext(TrackerAccountRequest(accountId)) {
+			when (key.service) {
+				ScrobblerService.ANILIST -> removeAniList(entry)
+				ScrobblerService.MAL -> removeMAL(key)
+				ScrobblerService.KITSU -> removeKitsu(entry)
+				ScrobblerService.MANGABAKA -> removeMangaBaka(key)
+				else -> error("Unsupported Tracker Home account service ${key.service}")
+			}
 		}
-		clearPersistedAssociations(key.service, key.remoteId.toLong())
-		remember(key.service, key.remoteId.toLong(), null)
+		if (repositories[key.service].cachedUser?.id != accountId) return
+		clearPersistedAssociations(entry, accountId)
+		remember(key.service, accountId, key.remoteId.toLong(), null)
 	}
 
-	private suspend fun syncPersistedAssociations(entry: CatalogTrackingEntry) {
+	private suspend fun syncPersistedAssociations(entry: CatalogTrackingEntry, accountId: Long, editedAt: Long, scoreEdited: Boolean) {
 		val dao = database.getScrobblingDao()
 		val rawStatus = entry.status?.let { catalogTrackingStatusRaw(entry.service, it) }
-		dao.findByTarget(entry.service.id, entry.targetId).forEach { association ->
-			dao.upsert(
-				ScrobblingEntity(
-					scrobbler = association.scrobbler,
-					id = association.id,
-					mangaId = association.mangaId,
-					targetId = association.targetId,
-					status = rawStatus,
-					chapter = entry.chapter,
-					comment = association.comment,
-					rating = entry.rating,
-				),
-			)
+		database.withTransaction {
+			for (association in dao.findByTarget(entry.service.id, entry.targetId)) {
+				if (!isConfirmedCatalogLink(association, entry, accountId)) continue
+				dao.saveProviderResponse(association.copy(status = rawStatus, chapter = entry.chapter))
+				if (scoreEdited && repositories[entry.service].cachedUser?.id == accountId) {
+					dao.confirmScore(association, accountId, entry.rating, editedAt)
+				}
+			}
 		}
 	}
 
-	private suspend fun clearPersistedAssociations(service: ScrobblerService, targetId: Long) {
+	private suspend fun clearPersistedAssociations(entry: CatalogTrackingEntry, accountId: Long) = database.withTransaction {
 		val dao = database.getScrobblingDao()
-		dao.findByTarget(service.id, targetId).forEach { association ->
-			dao.delete(service.id, association.mangaId)
+		for (association in dao.findByTarget(entry.service.id, entry.targetId)) {
+			if (isConfirmedCatalogLink(association, entry, accountId) &&
+				dao.findAll(association.mangaId).count { it.scrobbler == association.scrobbler } == 1
+			) dao.delete(entry.service.id, association.mangaId)
 		}
 	}
+
+	private suspend fun isConfirmedCatalogLink(association: ScrobblingEntity, entry: CatalogTrackingEntry, accountId: Long): Boolean =
+		association.hasVerifiedScore() && association.scoreAccountId == accountId &&
+			association.id.toLong() == entry.entryId && !database.getMangaDao().blocksPersonalData(association.mangaId) &&
+			repositories[entry.service].cachedUser?.id == accountId
 
 	private suspend fun readAniList(key: TrackerCatalogKey): CatalogTrackingEntry? {
 		val query = """
@@ -204,13 +239,14 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		key: TrackerCatalogKey,
 		draft: CatalogTrackingDraft,
 		existing: CatalogTrackingEntry?,
+		score: Float?,
 	): CatalogTrackingEntry {
 		val status = checkNotNull(catalogTrackingStatusRaw(ScrobblerService.ANILIST, draft.status))
 		val identity = existing?.entryId?.let { "id: $it" } ?: "mediaId: ${key.remoteId}"
-		val scoreRaw = (draft.rating * 100f).roundToInt().coerceIn(0, 100)
+		val scoreRaw = score?.let { ", scoreRaw: ${(it * 100f).roundToInt().coerceIn(0, 100)}" }.orEmpty()
 		val query = """
 			mutation {
-				SaveMediaListEntry($identity, status: $status, progress: ${draft.chapter}, scoreRaw: $scoreRaw) {
+				SaveMediaListEntry($identity, status: $status, progress: ${draft.chapter}$scoreRaw) {
 					id mediaId status progress score(format: POINT_100)
 				}
 			}
@@ -225,7 +261,7 @@ class TrackerCatalogAccountRepository @Inject constructor(
 
 	private suspend fun aniListRequest(query: String): JSONObject {
 		val body = JSONObject().put("query", query).toString().toRequestBody(JSON_MEDIA_TYPE)
-		val response = aniListHttp.newCall(Request.Builder().url(ANILIST_GRAPHQL).post(body).build()).await()
+		val response = aniListHttp.newCall(Request.Builder().url(ANILIST_GRAPHQL).post(body).bindTrackerAccount().build()).await()
 		val root = response.requireAccountSuccess(ScrobblerService.ANILIST).parseJson()
 		root.throwProviderErrors(ScrobblerService.ANILIST)
 		return root
@@ -244,28 +280,29 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		val request = Request.Builder()
 			.url("$MAL_API/manga/${key.remoteId}?fields=my_list_status")
 			.get()
+			.bindTrackerAccount()
 			.build()
 		val root = malHttp.newCall(request).await().requireAccountSuccess(ScrobblerService.MAL).parseJson()
 		return root.optJSONObject("my_list_status")?.let { malEntry(key.remoteId.toLong(), it) }
 	}
 
-	private suspend fun saveMAL(key: TrackerCatalogKey, draft: CatalogTrackingDraft): CatalogTrackingEntry {
+	private suspend fun saveMAL(key: TrackerCatalogKey, draft: CatalogTrackingDraft, score: Float?): CatalogTrackingEntry {
 		val status = checkNotNull(catalogTrackingStatusRaw(ScrobblerService.MAL, draft.status))
 		val body = FormBody.Builder()
 			.add("status", status)
 			.add("num_chapters_read", draft.chapter.toString())
-			.add("score", (draft.rating * 10f).roundToInt().coerceIn(0, 10).toString())
-			.build()
+		if (score != null) body.add("score", (score * 10f).roundToInt().coerceIn(0, 10).toString())
 		val request = Request.Builder()
 			.url("$MAL_API/manga/${key.remoteId}/my_list_status")
-			.put(body)
+			.put(body.build())
+			.bindTrackerAccount()
 			.build()
 		val json = malHttp.newCall(request).await().requireAccountSuccess(ScrobblerService.MAL).parseJson()
 		return malEntry(key.remoteId.toLong(), json)
 	}
 
 	private suspend fun removeMAL(key: TrackerCatalogKey) {
-		val request = Request.Builder().url("$MAL_API/manga/${key.remoteId}/my_list_status").delete().build()
+		val request = Request.Builder().url("$MAL_API/manga/${key.remoteId}/my_list_status").delete().bindTrackerAccount().build()
 		malHttp.newCall(request).await().requireAccountSuccess(ScrobblerService.MAL).close()
 	}
 
@@ -285,7 +322,7 @@ class TrackerCatalogAccountRepository @Inject constructor(
 			.addQueryParameter("filter[userId]", user.id.toString())
 			.addQueryParameter("include", "manga")
 			.build()
-		val root = kitsuHttp.newCall(Request.Builder().url(url).get().build()).await()
+		val root = kitsuHttp.newCall(Request.Builder().url(url).get().bindTrackerAccount().build()).await()
 			.requireAccountSuccess(ScrobblerService.KITSU).parseJson().throwProviderErrors(ScrobblerService.KITSU)
 		return root.optJSONArray("data")?.optJSONObject(0)?.let(::kitsuEntry)
 	}
@@ -294,12 +331,13 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		key: TrackerCatalogKey,
 		draft: CatalogTrackingDraft,
 		existing: CatalogTrackingEntry?,
+		score: Float?,
 	): CatalogTrackingEntry {
 		val status = checkNotNull(catalogTrackingStatusRaw(ScrobblerService.KITSU, draft.status))
 		val attrs = JSONObject().put("status", status).put("progress", draft.chapter)
-		attrs.put(
+		if (score != null) attrs.put(
 			"ratingTwenty",
-			if (draft.rating <= 0f) JSONObject.NULL else (draft.rating * 20f).roundToInt().coerceIn(2, 20),
+			if (score <= 0f) JSONObject.NULL else (score * 20f).roundToInt().coerceIn(2, 20),
 		)
 		val data = JSONObject().put("type", "libraryEntries").put("attributes", attrs)
 		val builder = Request.Builder()
@@ -318,14 +356,14 @@ class TrackerCatalogAccountRepository @Inject constructor(
 			builder.url("$KITSU_API/library-entries?include=manga")
 				.post(JSONObject().put("data", data).toString().toRequestBody(KITSU_MEDIA_TYPE))
 		}
-		val root = kitsuHttp.newCall(builder.build()).await().requireAccountSuccess(ScrobblerService.KITSU)
+		val root = kitsuHttp.newCall(builder.bindTrackerAccount().build()).await().requireAccountSuccess(ScrobblerService.KITSU)
 			.parseJson().throwProviderErrors(ScrobblerService.KITSU)
 		return kitsuEntry(root.getJSONObject("data"))
 	}
 
 	private suspend fun removeKitsu(entry: CatalogTrackingEntry) {
 		val id = checkNotNull(entry.entryId) { "Kitsu library-entry id is missing" }
-		val request = Request.Builder().url("$KITSU_API/library-entries/$id").delete().build()
+		val request = Request.Builder().url("$KITSU_API/library-entries/$id").delete().bindTrackerAccount().build()
 		kitsuHttp.newCall(request).await().requireAccountSuccess(ScrobblerService.KITSU).close()
 	}
 
@@ -344,7 +382,7 @@ class TrackerCatalogAccountRepository @Inject constructor(
 
 	private suspend fun readMangaBaka(key: TrackerCatalogKey): CatalogTrackingEntry? {
 		val response = mangaBakaHttp.newCall(
-			Request.Builder().url("$MANGABAKA_API/my/library/${key.remoteId}").get().build(),
+			Request.Builder().url("$MANGABAKA_API/my/library/${key.remoteId}").get().bindTrackerAccount().build(),
 		).await()
 		if (response.code == HttpURLConnection.HTTP_NOT_FOUND) {
 			response.close()
@@ -358,21 +396,24 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		key: TrackerCatalogKey,
 		draft: CatalogTrackingDraft,
 		existing: CatalogTrackingEntry?,
+		score: Float?,
 	): CatalogTrackingEntry {
 		val status = checkNotNull(catalogTrackingStatusRaw(ScrobblerService.MANGABAKA, draft.status))
 		val json = JSONObject()
 			.put("state", status)
 			.put("progress_chapter", draft.chapter.takeIf { it > 0 } ?: JSONObject.NULL)
-			.put("rating", (draft.rating * 100f).roundToInt().coerceIn(0, 100).takeIf { it > 0 } ?: JSONObject.NULL)
+		if (score != null) {
+			json.put("rating", (score * 100f).roundToInt().coerceIn(0, 100).takeIf { it > 0 } ?: JSONObject.NULL)
+		}
 		val body = json.toString().toRequestBody(JSON_MEDIA_TYPE)
 		val builder = Request.Builder().url("$MANGABAKA_API/my/library/${key.remoteId}")
 		if (existing == null) builder.post(body) else builder.patch(body)
-		mangaBakaHttp.newCall(builder.build()).await().requireAccountSuccess(ScrobblerService.MANGABAKA).close()
+		mangaBakaHttp.newCall(builder.bindTrackerAccount().build()).await().requireAccountSuccess(ScrobblerService.MANGABAKA).close()
 		return checkNotNull(readMangaBaka(key)) { "MangaBaka did not return the saved library entry" }
 	}
 
 	private suspend fun removeMangaBaka(key: TrackerCatalogKey) {
-		val request = Request.Builder().url("$MANGABAKA_API/my/library/${key.remoteId}").delete().build()
+		val request = Request.Builder().url("$MANGABAKA_API/my/library/${key.remoteId}").delete().bindTrackerAccount().build()
 		mangaBakaHttp.newCall(request).await().requireAccountSuccess(ScrobblerService.MANGABAKA).close()
 	}
 
@@ -394,12 +435,15 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		},
 		status = catalogTrackingStatus(service, status),
 		chapter = chapter.coerceAtLeast(0),
-		rating = rating.coerceIn(0f, 1f),
+		rating = rating.takeIf { hasVerifiedScore() && repositories[service].cachedUser?.id == scoreAccountId } ?: 0f,
 	)
 
-	private fun remember(service: ScrobblerService, targetId: Long, entry: CatalogTrackingEntry?) {
+	private fun remember(service: ScrobblerService, accountId: Long, targetId: Long, entry: CatalogTrackingEntry?) {
 		synchronized(lock) {
-			remoteState.getOrPut(service) { LinkedHashMap() }[targetId] = entry
+			val current = remoteState[service]?.takeIf { it.accountId == accountId } ?: AccountTracking(accountId).also {
+				remoteState[service] = it
+			}
+			current.entries[targetId] = entry
 		}
 	}
 

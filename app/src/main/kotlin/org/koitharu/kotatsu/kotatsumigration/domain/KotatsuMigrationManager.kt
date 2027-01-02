@@ -86,6 +86,7 @@ data class MigrationSummary(
 	val pendingExtension: Int,
 	val missingExtensions: Set<String>,
 	val blockedByBookmarks: Boolean = false,
+	val blockedByRating: Int = 0,
 ) {
 	/** All entries that were re-keyed onto a Mihon source (ready now + pending install). */
 	val converted: Int get() = migrated + pendingExtension

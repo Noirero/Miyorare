@@ -45,6 +45,7 @@ class LibraryGroupBackupCodec @Inject constructor(
 					coverFileExtension = encodedCover?.extension,
 					categoryIds = categoryIds,
 					tracking = trackingDao.findAll(group.groupId),
+					includeScores = space == FavouriteSpace.NORMAL,
 				),
 			)
 		}
@@ -54,14 +55,18 @@ class LibraryGroupBackupCodec @Inject constructor(
 		items: Sequence<LibraryGroupBackup>,
 		privateChange: PrivateFavouritesSecurityStore.Change? = null,
 		categoryIdMap: Map<Long, Long> = emptyMap(),
+		onTrackingConflicts: (Int) -> Unit = {},
+		acceptScores: Boolean = false,
 	): CompositeResult = items.fold(CompositeResult.EMPTY) { acc, backup ->
-		acc + runCatchingCancellable { restoreOne(backup, privateChange, categoryIdMap) }
+		acc + runCatchingCancellable { restoreOne(backup, privateChange, categoryIdMap, onTrackingConflicts, acceptScores) }
 	}
 
 	private suspend fun restoreOne(
 		backup: LibraryGroupBackup,
 		privateChange: PrivateFavouritesSecurityStore.Change?,
 		categoryIdMap: Map<Long, Long>,
+		onTrackingConflicts: (Int) -> Unit,
+		acceptScores: Boolean,
 	) {
 		val space = if (privateChange == null) FavouriteSpace.NORMAL else FavouriteSpace.PRIVATE
 		val orderedMembers = backup.members
@@ -180,46 +185,70 @@ class LibraryGroupBackupCodec @Inject constructor(
 
 			val knownServices = ScrobblerService.values().mapTo(HashSet()) { it.id }
 			val trackingDao = database.getLibraryGroupTrackingDao()
-			trackingDao.deleteAll(groupId)
+			val currentTracking = trackingDao.findAll(groupId).associateBy { it.service }
+			var conflicts = 0
 			val restoredTracking = backup.tracking
 				.filter { it.service in knownServices && it.targetId > 0L && it.targetTitle.isNotBlank() }
 				.distinctBy { it.service }
-				.map { item ->
-					LibraryGroupTrackingEntity(
-						groupId = groupId,
-						service = item.service,
-						rateId = item.rateId,
-						targetId = item.targetId,
-						targetTitle = item.targetTitle.trim(),
-						targetUrl = item.targetUrl.normalizeOptionalText(),
-						status = item.status.normalizeOptionalText(),
-						progress = item.progress.coerceAtLeast(0),
-						rating = item.rating.coerceIn(0f, 1f),
-						comment = item.comment.normalizeOptionalText(),
-						lastSyncAt = item.lastSyncAt.coerceAtLeast(0L),
-					)
+				.mapNotNull { item ->
+					val current = currentTracking[item.service]
+					val score = item.rating?.takeIf {
+						acceptScores && space == FavouriteSpace.NORMAL && it in 0f..1f &&
+							(item.scoreAccountId ?: 0L) > 0L && item.scoreUpdatedAt in 1L until Long.MAX_VALUE
+					}
+					when {
+						current == null -> LibraryGroupTrackingEntity(
+							groupId = groupId,
+							service = item.service,
+							rateId = item.rateId,
+							targetId = item.targetId,
+							targetTitle = item.targetTitle.trim(),
+							targetUrl = item.targetUrl.normalizeOptionalText(),
+							status = item.status.normalizeOptionalText(),
+							progress = item.progress.coerceAtLeast(0),
+							rating = score ?: 0f,
+							comment = item.comment.normalizeOptionalText(),
+							lastSyncAt = item.lastSyncAt.coerceAtLeast(0L),
+							scoreAccountId = item.scoreAccountId.takeIf { score != null },
+							scoreUpdatedAt = item.scoreUpdatedAt.takeIf { score != null } ?: 0L,
+						)
+						current.targetId == item.targetId -> {
+							val progress = current.copy(progress = maxOf(current.progress, item.progress))
+							if (score != null && current.rateId == item.rateId &&
+								(current.scoreAccountId == null || current.scoreAccountId == item.scoreAccountId) &&
+								item.scoreUpdatedAt > current.scoreUpdatedAt
+							) progress.copy(rating = score, scoreAccountId = item.scoreAccountId, scoreUpdatedAt = item.scoreUpdatedAt)
+							else progress
+						}
+						else -> {
+							conflicts++
+							null
+						}
+					}
 				}
 			if (restoredTracking.isNotEmpty()) trackingDao.upsertAll(restoredTracking)
 			privateChange?.requireRestoreAccess()
-			PreparedGroup(groupId, title, oldCover, provisionalCover)
+			PreparedGroup(groupId, title, oldCover, provisionalCover) to conflicts
 		}
+		val (group, conflicts) = prepared
+		onTrackingConflicts(conflicts)
 
 		privateChange?.requireRestoreAccess()
 		val restoredCover = when {
 			backup.coverData != null -> coverCodec.materialize(
-				mangaId = groupCoverStorageId(prepared.groupId),
+				mangaId = groupCoverStorageId(group.groupId),
 				coverData = backup.coverData,
 				coverFileExtension = backup.coverFileExtension,
-				previousUrl = prepared.oldCover,
-			) ?: prepared.provisionalCover
+				previousUrl = group.oldCover,
+			) ?: group.provisionalCover
 
 			portableCover != null -> portableCover
-			else -> prepared.provisionalCover
+			else -> group.provisionalCover
 		}
-		if (restoredCover != prepared.provisionalCover) {
+		if (restoredCover != group.provisionalCover) {
 			database.withTransaction {
 				privateChange?.requireRestoreAccess()
-				database.getLibraryGroupsDao().updateGroup(prepared.groupId, prepared.title, restoredCover)
+				database.getLibraryGroupsDao().updateGroup(group.groupId, group.title, restoredCover)
 				privateChange?.requireRestoreAccess()
 			}
 		}

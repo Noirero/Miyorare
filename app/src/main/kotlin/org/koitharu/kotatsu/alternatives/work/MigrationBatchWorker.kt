@@ -25,7 +25,6 @@ import org.koitharu.kotatsu.alternatives.domain.MigrationBatchStatus
 import org.koitharu.kotatsu.alternatives.domain.MigrationDiscovery
 import org.koitharu.kotatsu.alternatives.domain.MigrationExecutionMode
 import org.koitharu.kotatsu.alternatives.domain.YokaiStyleMigrationExecutionUseCase
-import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import org.koitharu.kotatsu.alternatives.domain.YokaiStyleMigrationSearchUseCase
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -41,6 +40,8 @@ class MigrationBatchWorker @AssistedInject constructor(
 	private val database: MangaDatabase,
 ) : CoroutineWorker(context, parameters) {
 	override suspend fun doWork(): Result {
+		val origin = MigrationBatchWork.readOrigin(inputData)
+			?: return Result.success(MigrationBatchWork.output(MigrationBatchOutcome(MigrationBatchStatus.INTERRUPTED)))
 		setForeground(getForegroundInfo())
 		val request = MigrationBatchWork.request(inputData)
         // Room ownership and the durable checkpoint commit atomically. A restarted worker
@@ -93,26 +94,26 @@ class MigrationBatchWorker @AssistedInject constructor(
 						request.mangaId,
 						selection,
 						MigrationExecutionMode.MIGRATE,
-						access = BookmarkAccess.normal,
+						access = origin,
 					)
 					MigrationBatchDiscoveryMode.CHECK_CURRENT,
 					MigrationBatchDiscoveryMode.DIRECT_SEARCH -> autoFix.migrateSelected(
 						request.mangaId,
 						selection,
 						reviewed = false,
-						access = BookmarkAccess.normal,
+						access = origin,
 						allowReadableSource = request.discoveryMode == MigrationBatchDiscoveryMode.DIRECT_SEARCH,
 					)
 				}
 			},
             migrateDetailed = if (request.action == MigrationBatchAction.MIGRATE &&
                 request.discoveryMode == MigrationBatchDiscoveryMode.YOKAI
-            ) ({ selection -> yokaiExecute.migrateSimple(request.mangaId, selection, BookmarkAccess.normal) }) else null,
+            ) ({ selection -> yokaiExecute.migrateSimple(request.mangaId, selection, origin) }) else null,
 			copy = { selection ->
 				check(request.discoveryMode == MigrationBatchDiscoveryMode.YOKAI) {
 					"Copy is only supported by the Yokai migration session"
 				}
-				yokaiExecute(request.mangaId, selection, MigrationExecutionMode.COPY, BookmarkAccess.normal)
+				yokaiExecute(request.mangaId, selection, MigrationExecutionMode.COPY, origin)
 			},
 		)
 		return Result.success(MigrationBatchWork.output(outcome))

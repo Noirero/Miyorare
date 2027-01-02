@@ -19,6 +19,8 @@ import org.koitharu.kotatsu.alternatives.domain.AlternativeSearchEvent
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.discovery.data.CatalogAccountUnauthorizedException
 import org.koitharu.kotatsu.discovery.data.TrackerCatalogAccountRepository
+import org.koitharu.kotatsu.core.nav.RatingRoute
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.discovery.data.TrackerCatalogRepository
 import org.koitharu.kotatsu.discovery.domain.*
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -79,6 +81,8 @@ class TrackerCatalogViewModel @Inject constructor(
 	private val resolver: CatalogSourceResolution,
 	private val settings: AppSettings,
 ) : ViewModel() {
+	private val scoreOrigin = RatingRoute.read(saved)
+	internal val scoresAllowed = scoreOrigin == FavouriteSpace.NORMAL
 	private val selectedService = runCatching { ScrobblerService.valueOf(checkNotNull(saved.get<String>(CatalogArguments.SERVICE))) }.getOrNull()?.takeIf { it in repository.services }
 	private val service = selectedService ?: ScrobblerService.ANILIST
 	private val mode = runCatching { CatalogScreenMode.valueOf(checkNotNull(saved.get<String>(CatalogArguments.MODE))) }.getOrDefault(CatalogScreenMode.SEARCH)
@@ -194,7 +198,7 @@ class TrackerCatalogViewModel @Inject constructor(
 				val known = accountRepository.knownTracking(service)
 				if (token == accountGeneration) {
 					mutableAccount.value = refreshed
-					mutableKnownTracking.value = known
+					mutableKnownTracking.value = if (scoresAllowed) known else known.mapValues { it.value.copy(rating = 0f) }
 					mutableTrackingEditor.update { if (it.visible) it.copy(failure = null) else it }
 					if (mode == CatalogScreenMode.DETAILS) key?.let(::refreshTracking)
 				}
@@ -207,7 +211,7 @@ class TrackerCatalogViewModel @Inject constructor(
 	}
 
 	private fun refreshTracking(target: TrackerCatalogKey) {
-		if (mode != CatalogScreenMode.DETAILS || !mutableAccount.value.authorized) {
+		if (!scoresAllowed || mode != CatalogScreenMode.DETAILS || !mutableAccount.value.authorized) {
 			mutableTracking.value = CatalogTrackingState()
 			return
 		}
@@ -233,10 +237,12 @@ class TrackerCatalogViewModel @Inject constructor(
 	}
 
 	fun openTrackingEditor() {
-		if (mode != CatalogScreenMode.DETAILS || !mutableAccount.value.authorized || mutableTracking.value.loading) return
+		if (!scoresAllowed || mode != CatalogScreenMode.DETAILS || !mutableAccount.value.authorized || mutableTracking.value.loading) return
+		val accountId = mutableAccount.value.user?.id ?: return
 		mutableTrackingEditor.value = CatalogTrackingEditorState(
 			visible = true,
 			existing = mutableTracking.value.entry,
+			accountId = accountId,
 		)
 	}
 
@@ -255,7 +261,7 @@ class TrackerCatalogViewModel @Inject constructor(
 		mutableTrackingEditor.value = editor.copy(saving = true, failure = null)
 		trackingJob = viewModelScope.launch {
 			try {
-				val entry = accountRepository.saveTracking(target, draft, editor.existing)
+				val entry = accountRepository.saveTracking(target, draft, editor.existing, scoreOrigin, editor.accountId)
 				if (token == trackingGeneration) {
 					mutableTracking.value = CatalogTrackingState(entry = entry)
 					mutableKnownTracking.update { it + (entry.targetId to entry) }
@@ -292,7 +298,7 @@ class TrackerCatalogViewModel @Inject constructor(
 		mutableTrackingEditor.value = editor.copy(removing = true, failure = null)
 		trackingJob = viewModelScope.launch {
 			try {
-				accountRepository.removeTracking(target, editor.existing)
+				accountRepository.removeTracking(target, editor.existing, scoreOrigin, editor.accountId)
 				if (token == trackingGeneration) {
 					mutableTracking.value = CatalogTrackingState(entry = null)
 					val targetId = target.remoteId.toLong()

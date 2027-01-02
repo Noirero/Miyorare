@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.favourites.groups.tracking
 
 import dagger.Reusable
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -40,11 +41,11 @@ class LibraryGroupTrackingRepository @Inject constructor(
 		get() = db.getLibraryGroupTrackingDao()
 
 	fun observe(groupId: Long): Flow<List<LibraryGroupTracking>> = dao.observe(groupId)
-		.map { rows -> rows.mapNotNull(::toDomain) }
+		.map { rows -> rows.mapNotNull { toDomain(it, null) } }
 		.distinctUntilChanged()
 
-	suspend fun get(groupId: Long): List<LibraryGroupTracking> =
-		dao.findAll(groupId).mapNotNull(::toDomain)
+	suspend fun get(groupId: Long, scoreOrigin: FavouriteSpace? = null): List<LibraryGroupTracking> =
+		dao.findAll(groupId).mapNotNull { toDomain(it, scoreOrigin) }
 
 	fun availableServices(): List<ScrobblerService> = ScrobblerService.values().filter { service ->
 		service != ScrobblerService.MANGAUPDATES && repositories[service].isAuthorized
@@ -68,27 +69,42 @@ class LibraryGroupTrackingRepository @Inject constructor(
 		service: ScrobblerService,
 		target: ScrobblerManga,
 		groupProgress: Int,
+		scoreOrigin: FavouriteSpace? = null,
 	): LibraryGroupTracking {
 		requireNotNull(groupsRepository.getGroup(groupId, space)) { "Library group is no longer available" }
 		require(repositories[service].isAuthorized) { "Sign in to this tracking service first" }
+		val original = dao.find(groupId, service.id)
+		val account = repositories[service].takeIf { space == FavouriteSpace.NORMAL && scoreOrigin == space }?.loadUser()?.id
+		val stamp = maxOf(System.currentTimeMillis(), (original?.scoreUpdatedAt ?: 0L) + 1)
 		var remoteRate = remote.ensureLinked(service, target.id)
+		val fetchedScore = remoteRate.rating
 		if (groupProgress > remoteRate.progress) {
 			remoteRate = remote.syncProgress(service, remoteRate, groupProgress)
 		}
-		val entity = remoteRate.toEntity(
+		val confirmed = account?.takeIf { repositories[service].cachedUser?.id == it }
+		val fetched = remoteRate.toEntity(
 			groupId = groupId,
 			service = service,
 			targetTitle = target.name,
 			targetUrl = target.url,
-		)
-		dao.upsert(entity)
-		return requireNotNull(toDomain(entity))
+		).copy(rating = fetchedScore.takeIf { confirmed != null } ?: 0f, scoreAccountId = confirmed, scoreUpdatedAt = if (confirmed != null) stamp else 0L)
+		val entity = db.withTransaction {
+			val current = dao.find(groupId, service.id)
+			check(current == original) { "Tracking link changed" }
+			val saved = if (confirmed == null && current?.targetId == fetched.targetId) {
+				fetched.copy(rating = current.rating, scoreAccountId = current.scoreAccountId, scoreUpdatedAt = current.scoreUpdatedAt)
+			} else fetched
+			dao.upsert(saved)
+			saved
+		}
+		return requireNotNull(toDomain(entity, scoreOrigin))
 	}
 
 	suspend fun refresh(
 		groupId: Long,
 		space: FavouriteSpace,
 		service: ScrobblerService,
+		scoreOrigin: FavouriteSpace? = null,
 	): LibraryGroupTracking {
 		requireNotNull(groupsRepository.getGroup(groupId, space)) { "Library group is no longer available" }
 		val current = requireNotNull(dao.find(groupId, service.id)) { "Tracking link is no longer available" }
@@ -98,22 +114,23 @@ class LibraryGroupTrackingRepository @Inject constructor(
 			targetTitle = current.targetTitle,
 			targetUrl = current.targetUrl,
 		)
-		dao.upsert(refreshed)
-		return requireNotNull(toDomain(refreshed))
+		val saved = saveProgress(current, refreshed)
+		return requireNotNull(toDomain(saved, scoreOrigin))
 	}
 
 	suspend fun syncProgress(
 		groupId: Long,
 		space: FavouriteSpace,
 		progress: Int,
+		scoreOrigin: FavouriteSpace? = null,
 	): List<LibraryGroupTracking> {
 		requireNotNull(groupsRepository.getGroup(groupId, space)) { "Library group is no longer available" }
 		val normalizedProgress = progress.coerceAtLeast(0)
 		val result = ArrayList<LibraryGroupTracking>()
 		for (current in dao.findAll(groupId)) {
 			val service = ScrobblerService.values().firstOrNull { it.id == current.service } ?: continue
-			if (!repositories[service].isAuthorized) {
-				toDomain(current)?.let(result::add)
+			if (!repositories[service].isAuthorized || service == ScrobblerService.MANGAUPDATES) {
+				toDomain(current, scoreOrigin)?.let(result::add)
 				continue
 			}
 			val synced = remote.syncProgress(service, current.toRemote(), normalizedProgress).toEntity(
@@ -122,8 +139,7 @@ class LibraryGroupTrackingRepository @Inject constructor(
 				targetTitle = current.targetTitle,
 				targetUrl = current.targetUrl,
 			)
-			dao.upsert(synced)
-			toDomain(synced)?.let(result::add)
+			toDomain(saveProgress(current, synced), scoreOrigin)?.let(result::add)
 		}
 		return result
 	}
@@ -166,8 +182,20 @@ class LibraryGroupTrackingRepository @Inject constructor(
 		comment = comment,
 	)
 
-	private fun toDomain(entity: LibraryGroupTrackingEntity): LibraryGroupTracking? {
+	private suspend fun saveProgress(original: LibraryGroupTrackingEntity, refreshed: LibraryGroupTrackingEntity): LibraryGroupTrackingEntity =
+		db.withTransaction {
+			val current = requireNotNull(dao.find(original.groupId, original.service))
+			check(current.targetId == original.targetId && current.rateId == original.rateId &&
+				refreshed.targetId == current.targetId && refreshed.rateId == current.rateId) { "Tracking link changed" }
+			refreshed.copy(
+				rating = current.rating, scoreAccountId = current.scoreAccountId, scoreUpdatedAt = current.scoreUpdatedAt,
+			).also { dao.upsert(it) }
+		}
+
+	private fun toDomain(entity: LibraryGroupTrackingEntity, scoreOrigin: FavouriteSpace?): LibraryGroupTracking? {
 		val service = ScrobblerService.values().firstOrNull { it.id == entity.service } ?: return null
+		val canShow = scoreOrigin == FavouriteSpace.NORMAL && entity.scoreAccountId != null && entity.scoreUpdatedAt > 0 &&
+			repositories[service].isAuthorized && repositories[service].cachedUser?.id == entity.scoreAccountId
 		return LibraryGroupTracking(
 			service = service,
 			rateId = entity.rateId,
@@ -176,7 +204,7 @@ class LibraryGroupTrackingRepository @Inject constructor(
 			targetUrl = entity.targetUrl,
 			status = entity.status,
 			progress = entity.progress,
-			rating = entity.rating,
+			rating = entity.rating.takeIf { canShow } ?: 0f,
 			comment = entity.comment,
 			lastSyncAt = entity.lastSyncAt,
 		)

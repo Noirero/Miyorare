@@ -32,7 +32,7 @@ class MangaUpdatesScrobbler @Inject constructor(
 		if (repository.createRate(context, previousTarget)) {
 			return db.getScrobblingDao().find(scrobblerService.id, context.mangaId)?.chapter?.let { it <= 0 } != false
 		}
-		repository.updateRate(context, 0f, statuses[fallbackStatus])
+		repository.updateRate(context, null, statuses[fallbackStatus])
 		return true
 	}
 

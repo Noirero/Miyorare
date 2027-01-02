@@ -80,15 +80,16 @@ class BackupService : BaseBackupRestoreService() {
 					}
 				}
 			}
+			var skippedRatings = 0
 			val skipped = try {
 				if (request != null) {
-					exportPrivateNotes(destination, progress, noteAccess ?: throw PrivateNoteExportExpired())
+					exportPrivateNotes(destination, progress, noteAccess ?: throw PrivateNoteExportExpired()) { skippedRatings = it }
 				} else {
 					ZipOutputStream(BufferedOutputStream(contentResolver.openOutputStream(destination) ?: throw FileNotFoundException(), 64 * 1024)).use { output ->
 						val consent = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false)
 						repository.createBackup(output, progress, exportLegacyJourney = if (consent) {
 							session::canExportLegacyJourney
-						} else null)
+						} else null, onNormalRatingsSkipped = { skippedRatings = it })
 					}
 				}
 			} catch (e: Throwable) {
@@ -103,7 +104,10 @@ class BackupService : BaseBackupRestoreService() {
 				progressUpdateJob.cancelAndJoin()
 			}
 			contentResolver.notifyChange(destination, null)
-			val warning = if (skipped) getString(R.string.personal_data_skipped) else null
+			val warning = listOfNotNull(
+				if (skipped) getString(R.string.personal_data_skipped) else null,
+				skippedRatings.takeIf { it > 0 }?.let { getString(R.string.backup_chapter_ratings_skipped, it) },
+			).joinToString("\n").takeIf(String::isNotEmpty)
 			showResultNotification(destination, CompositeResult.success(), warning)
 			BackupOperationTracker.success(
 				operationId,
@@ -119,6 +123,7 @@ class BackupService : BaseBackupRestoreService() {
 		destination: Uri,
 		progress: MutableStateFlow<Progress>,
 		access: BookmarkAccess,
+		onNormalRatingsSkipped: (Int) -> Unit,
 	): Boolean {
 		access.requirePrivateNoteExport()
 		val staged = File.createTempFile("manual-notes-", ".zip", noBackupFilesDir)
@@ -128,7 +133,9 @@ class BackupService : BaseBackupRestoreService() {
 					// The staged plaintext must disappear even if the process dies.
 					if (!staged.delete()) throw IOException("Could not unlink backup staging file")
 					ZipOutputStream(BufferedOutputStream(temporaryOutput, 64 * 1024)).use { zip ->
-						repository.createBackup(zip, progress, privateNotesAccess = access).also { access.requirePrivateNoteExport() }
+						repository.createBackup(
+							zip, progress, privateNotesAccess = access, onNormalRatingsSkipped = onNormalRatingsSkipped,
+						).also { access.requirePrivateNoteExport() }
 					}
 				}
 				access.requirePrivateNoteExport()

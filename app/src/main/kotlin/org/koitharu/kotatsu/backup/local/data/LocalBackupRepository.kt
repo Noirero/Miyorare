@@ -99,7 +99,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
-import org.koitharu.kotatsu.backup.local.data.model.ChapterPersonalBackup
+import org.koitharu.kotatsu.backup.local.data.model.ChapterRatingBackup
+import org.koitharu.kotatsu.details.data.ChapterRatingEntity
 
 internal enum class PrivateRestoreStage(val titleRes: Int, val countRes: Int? = null) {
 	READING_ARCHIVE(R.string.private_zip_stage_reading),
@@ -152,6 +153,7 @@ class LocalBackupRepository @Inject constructor(
 		sections: Set<BackupSection> = BackupSection.entries.toSet(),
 		exportLegacyJourney: (() -> Boolean)? = null,
 		privateNotesAccess: BookmarkAccess? = null,
+		onNormalRatingsSkipped: (Int) -> Unit = {},
 	): Boolean {
 		privateNotesAccess?.requirePrivateNoteExport()
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
@@ -315,6 +317,11 @@ class LocalBackupRepository @Inject constructor(
 			output.putNextEntry(ZipEntry(NORMAL_NOTES_ENTRY))
 			output.writeJsonArrayPayload(database.getReadingNotesDao().normalSnapshot().asFlow().map(::ReadingNoteBackup), serializer())
 			output.closeEntry()
+			output.putNextEntry(ZipEntry(NORMAL_RATINGS_ENTRY))
+			output.writeJsonArrayPayload(
+				dumpChapterRatings(FavouriteSpace.NORMAL, onSkipped = onNormalRatingsSkipped), serializer(),
+			)
+			output.closeEntry()
 		}
 		if (privateNotesAccess != null) {
 			privateNotesAccess.requirePrivateNoteExport()
@@ -322,6 +329,13 @@ class LocalBackupRepository @Inject constructor(
 			privateNotesAccess.requirePrivateNoteExport()
 			output.putNextEntry(ZipEntry(PRIVATE_NOTES_ENTRY))
 			output.writeJsonArrayPayload(notes.asFlow().onEach { privateNotesAccess.requirePrivateNoteExport() }.map(::ReadingNoteBackup), serializer())
+			privateNotesAccess.requirePrivateNoteExport()
+			output.closeEntry()
+			output.putNextEntry(ZipEntry(PRIVATE_RATINGS_ENTRY))
+			output.writeJsonArrayPayload(
+				dumpChapterRatings(FavouriteSpace.PRIVATE, checkAccess = { privateNotesAccess.requirePrivateNoteExport() }),
+				serializer(),
+			)
 			privateNotesAccess.requirePrivateNoteExport()
 			output.closeEntry()
 		}
@@ -334,6 +348,12 @@ class LocalBackupRepository @Inject constructor(
 	class RestoreDiagnostics {
 		val writeState = RestoreWriteState()
 		var skippedPersonalData = false
+			internal set
+		var skippedChapterRatings = 0
+			internal set
+		var skippedLegacyPrivateRatings = 0
+			internal set
+		var groupTrackingConflicts = 0
 			internal set
 		var unsupportedSections: Long = 0
 			internal set
@@ -389,13 +409,16 @@ class LocalBackupRepository @Inject constructor(
 		var privateFavouritesEntrySeen = false
 		var privateNotesEntrySeen = false
 		var normalNotesEntrySeen = false
+		val ratingEntries = HashSet<FavouriteSpace>()
 		var downloadPathHints = emptyList<DownloadPathHintBackup>()
 		val restoredMangaIds = HashSet<Long>()
+		val restoredChapterParents = HashSet<Long>()
 		val restoredLinks = HashMap<Long, MutableSet<RestoredLink>>()
 		val historyConflicts = HashMap<Long, HistoryEntity>()
 		val normalCategoryIdMap = HashMap<Long, Long>()
 		val journey = JourneyRestore()
 		while (entry != null) {
+			val entryName = entry.name
 			privateChange?.requireRestoreAccess()
 			if (entry.name.equals(CATEGORY_SETS_ENTRY, ignoreCase = true)) {
 				if (BackupSection.CATEGORIES in sections) {
@@ -476,6 +499,28 @@ class LocalBackupRepository @Inject constructor(
 				continue
 			}
 
+			val ratingSpace = when {
+				entry.name.equals(NORMAL_RATINGS_ENTRY, ignoreCase = true) -> FavouriteSpace.NORMAL
+				entry.name.equals(PRIVATE_RATINGS_ENTRY, ignoreCase = true) -> FavouriteSpace.PRIVATE
+				else -> null
+			}
+			if (ratingSpace != null) {
+				val selected = when (ratingSpace) {
+					FavouriteSpace.NORMAL -> BackupSection.CHAPTERS in sections
+					FavouriteSpace.PRIVATE -> privateChange != null
+				}
+				if (selected) {
+					if (!ratingEntries.add(ratingSpace)) {
+						return result + CompositeResult.failure(IllegalArgumentException("Duplicate chapter ratings section"))
+					}
+					// Archives emitted by this writer follow their parent sections.
+					result += restoreChapterRatings(input, ratingSpace, diagnostics, privateChange, restoredChapterParents)
+				}
+				input.closeEntry()
+				entry = input.nextEntry
+				continue
+			}
+
 			val section = BackupSection.of(entry)
 			if (section == null && !entry.isDirectory) diagnostics.unsupportedSections++
 			if (section != null && section in sections) {
@@ -529,6 +574,8 @@ class LocalBackupRepository @Inject constructor(
 					BackupSection.LIBRARY_GROUPS -> libraryGroupBackupCodec.restore(
 						items = input.readJsonArray<LibraryGroupBackup>(serializer()),
 						categoryIdMap = normalCategoryIdMap,
+						onTrackingConflicts = { diagnostics.groupTrackingConflicts += it },
+						acceptScores = entryName.equals(section.entryName, true),
 					)
 
 					BackupSection.BOOKMARKS -> input.readJsonArray<BookmarkBackup>(serializer()).restoreMangaToDb(
@@ -566,7 +613,9 @@ class LocalBackupRepository @Inject constructor(
 							diagnostics.skippedPersonalData = true
 							return@restoreToDb
 						}
-						getScrobblingDao().upsert(it.toEntity())
+						if (!getScrobblingDao().restoreProgress(it.toEntity(acceptScore = entryName.equals(section.entryName, true)))) {
+							return@restoreToDb
+						}
 						val link = RestoredLink(it.scrobbler, it.id, it.targetId)
 						if (link.supported) restoredLinks.getOrPut(it.mangaId) { mutableSetOf() }.add(link)
 					}
@@ -605,6 +654,7 @@ class LocalBackupRepository @Inject constructor(
 							restoredMangaIds = restoredMangaIds,
 							onBatchProcessed = { count -> reportProcessed(count) },
 							mangaOf = { it.manga },
+							onRecordRestored = { restoredChapterParents += it.manga.id },
 							validateIdentity = { item, manga ->
 								item.chapters.forEach { chapter ->
 									requireMangaReference("CHAPTERS", manga.id, chapter.mangaId)
@@ -615,22 +665,32 @@ class LocalBackupRepository @Inject constructor(
 								diagnostics.skippedPersonalData = true
 								return@restoreMangaToDb
 							}
-							val annotations = item.personalMetadata.map { it.toEntity(item.manga.id) }
 							getChaptersDao().replaceAll(
 								item.manga.id,
 								item.chapters.map { chapter -> chapter.toEntity().copy(mangaId = item.manga.id) },
 							)
 							val notes = getReadingNotesDao()
-							for (annotation in annotations) {
-								val id = annotation.mangaId
+							for (annotation in item.personalMetadata) {
+								val id = item.manga.id
 								val source = annotation.source
 								val url = annotation.url
+								require(source.isNotBlank() && url.isNotBlank())
 								annotation.note?.let {
-									notes.restore(org.koitharu.kotatsu.details.data.ReadingNoteEntity(id, source, url, 0, it, 0, 0))
+									val text = org.koitharu.kotatsu.details.data.ChapterPersonalMetadata.normalized(null, it).note
+									if (text != null) {
+										notes.restore(org.koitharu.kotatsu.details.data.ReadingNoteEntity(id, source, url, 0, text, 0, 0))
+									}
 								}
 								val note = notes.find(id, source, url, 0)?.text
-								if (annotation.rating != null || note != null) {
-									getChapterPersonalDao().upsert(annotation.copy(note = note))
+								if (note != null) {
+									getChapterPersonalDao().upsert(org.koitharu.kotatsu.details.data.ChapterPersonalEntity(id, source, url, null, note))
+								}
+								annotation.rating?.let { rating ->
+									if (rating in 1..5) {
+										getChapterRatingsDao().insertIfAbsent(ChapterRatingEntity(id, 0, source, url, rating, 0))
+									} else {
+										diagnostics.skippedChapterRatings++
+									}
 								}
 							}
 						}
@@ -662,7 +722,7 @@ class LocalBackupRepository @Inject constructor(
 		}
 		if (privateChange != null) {
 			privateChange.requireRestoreAccess()
-			if (!privateFavouritesEntrySeen && !privateNotesEntrySeen) {
+			if (!privateFavouritesEntrySeen && !privateNotesEntrySeen && FavouriteSpace.PRIVATE !in ratingEntries) {
 				return CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
 			}
 			if (!result.isAllSuccess) return result
@@ -861,11 +921,12 @@ class LocalBackupRepository @Inject constructor(
 			json.encodeToStream(serializer<List<PrivateCategoryBackup>>(), categories, this)
 			write(",\"favourites\":")
 			writeJsonArrayPayload(
-				data = dumpPrivateFavouritesWithPersonalMetadata().filter { it.categoryId in state.categoryIds }
+				data = database.getPrivateFavouritesDao().dump().map(::PrivateFavouriteItemBackup)
+					.filter { it.categoryId in state.categoryIds }
 					.onEach { exportedMangaIds += it.mangaId },
 				serializer = serializer(),
 			)
-			write(",\"library_groups\":")
+			write(",\"library_groups_v2\":")
 			writeJsonArrayPayload(
 				data = libraryGroupBackupCodec.dump(FavouriteSpace.PRIVATE),
 				serializer = serializer(),
@@ -876,31 +937,6 @@ class LocalBackupRepository @Inject constructor(
 			flush()
 		}
 		return exportedMangaIds
-	}
-
-	private fun dumpPrivateFavouritesWithPersonalMetadata(): Flow<PrivateFavouriteItemBackup> = flow {
-		val batch = ArrayList<org.koitharu.kotatsu.favourites.data.PrivateFavouriteManga>(BACKUP_DB_BATCH_SIZE)
-		suspend fun flushBatch() {
-			if (batch.isEmpty()) return
-			val personalByManga = database.withTransaction {
-				val shared = database.getMangaDao().normalEvidence(batch.map { it.manga.id }).toSet()
-				database.getChapterPersonalDao().findAll(batch.map { it.manga.id })
-					.filterNot { it.mangaId in shared }.groupBy { it.mangaId }
-			}
-			for (favourite in batch) {
-				emit(PrivateFavouriteItemBackup(favourite).copy(
-					personalMetadata = personalByManga[favourite.manga.id].orEmpty().mapNotNull { row ->
-						row.rating?.let { ChapterPersonalBackup(row.source, row.url, rating = it) }
-					},
-				))
-			}
-			batch.clear()
-		}
-		database.getPrivateFavouritesDao().dump().collect { favourite ->
-			batch.add(favourite)
-			if (batch.size == BACKUP_DB_BATCH_SIZE) flushBatch()
-		}
-		flushBatch()
 	}
 
 	private suspend fun <T> OutputStream.writeJsonArrayPayload(
@@ -1066,7 +1102,7 @@ class LocalBackupRepository @Inject constructor(
 							privateProgress?.invoke(PrivateRestoreProgress(stage, committedTitles.size, committedTitles.size))
 						}
 					}
-					"library_groups" -> {
+					"library_groups", "library_groups_v2" -> {
 						require("categories" in seen) { "Private backup categories must precede library groups" }
 						var processed = 0
 						val stage = PrivateRestoreStage.RESTORING_GROUPS
@@ -1085,6 +1121,7 @@ class LocalBackupRepository @Inject constructor(
 								items = sequenceOf(group),
 								privateChange = change,
 								categoryIdMap = idMap,
+								onTrackingConflicts = { diagnostics.groupTrackingConflicts += it },
 							)
 							if (restored.isAllSuccess) {
 								writeState.markDatabaseCommitted()
@@ -1140,10 +1177,6 @@ class LocalBackupRepository @Inject constructor(
 					}
 					val existingById = database.getMangaDao().findByIds(mangaById.keys)
 						.associate { it.manga.id to it.manga }
-					val normal = database.getMangaDao().normalEvidence(mangaById.keys.toList()).toSet()
-					// A membership created by this restore cannot establish ownership of old notes.
-					val unownedNotes = database.getChapterPersonalDao().findAll(mangaById.keys)
-						.mapTo(HashSet()) { it.mangaId }.filterTo(HashSet()) { !database.getMangaDao().blocksPersonalData(it) }
 					val inserted = HashSet<Long>()
 					for (item in batch) {
 						val categoryId = checkNotNull(idMap[item.categoryId])
@@ -1165,18 +1198,7 @@ class LocalBackupRepository @Inject constructor(
 							// The legacy wrapper proves membership, not the owner of the note text.
 							diagnostics.skippedPersonalData = true
 						}
-						if (item.personalMetadata.isNotEmpty() && (item.manga.id in normal || item.manga.id in unownedNotes)) {
-							diagnostics.skippedPersonalData = true
-							continue
-						}
-						val annotations = database.getChapterPersonalDao()
-						item.personalMetadata.forEach { annotation ->
-							if (annotation.rating != null) {
-								val rating = annotation.copy(note = null).toEntity(item.manga.id)
-								val current = annotations.find(rating.mangaId, rating.source, rating.url)
-								annotations.upsert(rating.copy(note = current?.note))
-							}
-						}
+						diagnostics.skippedLegacyPrivateRatings += item.personalMetadata.count { it.rating != null }
 					}
 					change.requireRestoreAccess()
 				}
@@ -1369,19 +1391,42 @@ class LocalBackupRepository @Inject constructor(
 				if (items.isEmpty()) return@withTransaction emptyList()
 				val ids = items.map { it.manga.id }
 				val chaptersByManga = chaptersDao.findAll(ids).groupBy { it.mangaId }
-				val personalByManga = database.getChapterPersonalDao().findForNormalBackup(ids).groupBy { it.mangaId }
 				items.map { item ->
 					val chapters = chaptersByManga[item.manga.id].orEmpty()
-					val annotations = personalByManga[item.manga.id].orEmpty().mapNotNull { row ->
-						row.rating?.let { ChapterPersonalBackup(row.source, row.url, rating = it) }
-					}
-					MangaWithChaptersBackup(MangaBackup(item), chapters.map(::ChapterBackup), annotations)
+					MangaWithChaptersBackup(MangaBackup(item), chapters.map(::ChapterBackup))
 				}
 			}
 			if (page.isEmpty()) break
 			for (row in page) emit(row)
 			afterMangaId = page.last().manga.id
 		}
+	}
+
+	private fun dumpChapterRatings(
+		space: FavouriteSpace,
+		checkAccess: () -> Unit = {},
+		onSkipped: (Int) -> Unit = {},
+	): Flow<ChapterRatingBackup> = flow {
+		val dao = database.getChapterRatingsDao()
+		var mangaId = Long.MIN_VALUE
+		var source = ""
+		var url = ""
+		var skipped = 0
+		while (currentCoroutineContext().isActive) {
+			checkAccess()
+			val page = dao.backupPage(space.dbValue, mangaId, source, url, BACKUP_DB_BATCH_SIZE)
+			if (page.isEmpty()) break
+			for (record in page) {
+				checkAccess()
+				if (record.exportable) emit(ChapterRatingBackup(record))
+				else if (record.row.rating != null) skipped++
+			}
+			val last = page.last().row
+			mangaId = last.mangaId
+			source = last.source
+			url = last.url
+		}
+		onSkipped(skipped)
 	}
 
 	private suspend fun ZipOutputStream.writeFeed() {
@@ -1587,6 +1632,54 @@ class LocalBackupRepository @Inject constructor(
 		return CompositeResult.success(count)
 	}
 
+	private suspend fun restoreChapterRatings(
+		input: InputStream,
+		space: FavouriteSpace,
+		diagnostics: RestoreDiagnostics,
+		change: PrivateFavouritesSecurityStore.Change?,
+		restoredChapterParents: Set<Long>,
+	): CompositeResult {
+		check((space == FavouriteSpace.PRIVATE) == (change != null))
+		var count = 0
+		try {
+			val reader = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+			reader.readJsonArrayBatches(serializer<ChapterRatingBackup>()) { batch ->
+				change?.requireRestoreAccess()
+				diagnostics.writeState.markWriteAttempt()
+				val skipped = database.withTransaction {
+					val parents = database.getMangaDao().findByIds(batch.mapTo(HashSet()) { it.mangaId })
+						.associateBy { it.manga.id }
+					val ratings = database.getChapterRatingsDao()
+					var omitted = 0
+					for (entry in batch) {
+						change?.requireRestoreAccess()
+						val row = entry.toEntity(space.dbValue)
+						val parent = parents[entry.mangaId]?.manga
+						if (row == null || parent == null || parent.source != entry.mangaSource || parent.url != entry.mangaUrl ||
+							(space == FavouriteSpace.NORMAL && !ratings.hasNormalChapter(
+								row.mangaId, row.source, row.url, row.mangaId in restoredChapterParents,
+							))
+						) {
+							omitted++
+						} else {
+							ratings.restore(row)
+						}
+					}
+					change?.requireRestoreAccess()
+					omitted
+				}
+				diagnostics.skippedChapterRatings += skipped
+				count += batch.size - skipped
+				diagnostics.writeState.markDatabaseCommitted()
+			}
+		} catch (cancel: CancellationException) {
+			throw cancel
+		} catch (_: Exception) {
+			return CompositeResult.failure(IllegalArgumentException("Invalid chapter ratings backup section"))
+		}
+		return CompositeResult.success(count)
+	}
+
 	private fun JsonReader.readCurrentJsonValue(): String {
 		val output = StringWriter()
 		val writer = JsonWriter(output)
@@ -1771,6 +1864,7 @@ class LocalBackupRepository @Inject constructor(
 		onBatchProcessed: suspend (Int) -> Unit,
 		mangaOf: (T) -> MangaBackup,
 		validateIdentity: (T, MangaBackup) -> Unit = { _, _ -> },
+		onRecordRestored: (T) -> Unit = {},
 		block: suspend MangaDatabase.(T) -> Unit,
 	): CompositeResult {
 		var result = CompositeResult.EMPTY
@@ -1806,6 +1900,7 @@ class LocalBackupRepository @Inject constructor(
 			}
 			if (batchRestore.isSuccess) {
 				restoredMangaIds.addAll(batchRestore.getOrThrow())
+				batch.forEach(onRecordRestored)
 				result += CompositeResult.success(batch.size)
 			} else {
 				for (item in batch) {
@@ -1817,7 +1912,10 @@ class LocalBackupRepository @Inject constructor(
 							database.block(item)
 						}
 					}
-					if (single.isSuccess) restoredMangaIds.add(manga.id)
+					if (single.isSuccess) {
+						restoredMangaIds.add(manga.id)
+						onRecordRestored(item)
+					}
 					result += single
 				}
 			}
@@ -1985,6 +2083,8 @@ class LocalBackupRepository @Inject constructor(
 		internal const val PRIVATE_FAVOURITES_ENTRY = "private_favourites"
 		internal const val PRIVATE_NOTES_ENTRY = "private_reading_notes_v2"
 		internal const val NORMAL_NOTES_ENTRY = "normal_reading_notes_v2"
+		internal const val PRIVATE_RATINGS_ENTRY = "private_chapter_ratings_v1"
+		internal const val NORMAL_RATINGS_ENTRY = "normal_chapter_ratings_v1"
 		internal const val DOWNLOAD_PATHS_ENTRY = "download_paths"
 		private const val BACKUP_DB_BATCH_SIZE = 256
 		private const val RESTORE_DB_BATCH_SIZE = 256

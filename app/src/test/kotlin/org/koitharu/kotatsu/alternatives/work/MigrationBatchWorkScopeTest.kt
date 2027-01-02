@@ -2,6 +2,8 @@ package org.koitharu.kotatsu.alternatives.work
 
 import androidx.work.Data
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.koitharu.kotatsu.alternatives.domain.MigrationBatchAction
 import org.koitharu.kotatsu.alternatives.domain.MigrationBatchDiscoveryMode
@@ -9,6 +11,7 @@ import org.koitharu.kotatsu.alternatives.domain.MigrationBatchRequest
 import org.koitharu.kotatsu.alternatives.domain.MigrationBatchOutcome
 import org.koitharu.kotatsu.alternatives.domain.MigrationBatchStatus
 import org.koitharu.kotatsu.alternatives.domain.MigrationSearchScope
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 
 class MigrationBatchWorkScopeTest {
 
@@ -21,9 +24,11 @@ class MigrationBatchWorkScopeTest {
 			discoveryMode = MigrationBatchDiscoveryMode.DIRECT_SEARCH,
 		)
 
-		val restored = MigrationBatchWork.request(MigrationBatchWork.input(original))
+		val input = MigrationBatchWork.input(original, BookmarkAccess.normal)
+		val restored = MigrationBatchWork.request(input)
 
 		assertEquals(original, restored)
+		assertSame(BookmarkAccess.normal, MigrationBatchWork.readOrigin(input))
 	}
 
 	@Test fun `scope and mode are durable in work tags used by snapshots`() {
@@ -59,6 +64,7 @@ class MigrationBatchWorkScopeTest {
 
 		val restored = MigrationBatchWork.request(legacy)
 
+		assertNull(MigrationBatchWork.readOrigin(legacy))
 		assertEquals(MigrationSearchScope.ALL, restored.searchScope)
 		assertEquals(MigrationBatchDiscoveryMode.CHECK_CURRENT, restored.discoveryMode)
 		assertEquals(MigrationSearchScope.ALL, MigrationBatchWork.searchScope(emptySet()))

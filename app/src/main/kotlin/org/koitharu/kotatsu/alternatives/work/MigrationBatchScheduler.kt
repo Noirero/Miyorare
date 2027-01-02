@@ -7,6 +7,7 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.koitharu.kotatsu.alternatives.domain.*
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -18,7 +19,8 @@ class MigrationBatchScheduler @Inject constructor(private val workManager: WorkM
 
 	fun observe(): Flow<List<WorkInfo>> = workManager.getWorkInfosByTagFlow(MigrationBatchWork.TAG)
 
-	suspend fun enqueue(requests: Collection<MigrationBatchRequest>): Boolean = schedulingMutex.withLock {
+	suspend fun enqueue(requests: Collection<MigrationBatchRequest>, origin: BookmarkAccess): Boolean = schedulingMutex.withLock {
+		require(origin === BookmarkAccess.normal)
 		val unique = requests.distinctBy { it.mangaId }
 		if (unique.isEmpty()) return@withLock false
 		val existing = workManager.getWorkInfosByTag(MigrationBatchWork.TAG).await()
@@ -31,7 +33,7 @@ class MigrationBatchScheduler @Inject constructor(private val workManager: WorkM
 		val batchName = "${MigrationBatchWork.TAG}:${UUID.randomUUID()}"
 		val tasks = unique.map { item ->
 			OneTimeWorkRequestBuilder<MigrationBatchWorker>()
-				.setInputData(MigrationBatchWork.input(item))
+				.setInputData(MigrationBatchWork.input(item, origin))
 				.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
 				.keepResultsForAtLeast(30, TimeUnit.DAYS)
 				.apply { MigrationBatchWork.tags(item, generation, batchName).forEach { addTag(it) } }
@@ -48,7 +50,8 @@ class MigrationBatchScheduler @Inject constructor(private val workManager: WorkM
 	 * Execute one manual Migrate/Copy through the same durable worker path as bulk execution and
 	 * await this exact WorkRequest rather than inferring completion from an older session snapshot.
 	 */
-	suspend fun enqueueAndAwait(request: MigrationBatchRequest): MigrationBatchSnapshot? {
+	suspend fun enqueueAndAwait(request: MigrationBatchRequest, origin: BookmarkAccess): MigrationBatchSnapshot? {
+		require(origin === BookmarkAccess.normal)
 		val task = schedulingMutex.withLock {
 			val existing = workManager.getWorkInfosByTag(MigrationBatchWork.TAG).await()
 			if (existing.any { !it.state.isFinished && !MigrationBatchWork.isTerminal(it) }) return@withLock null
@@ -57,7 +60,7 @@ class MigrationBatchScheduler @Inject constructor(private val workManager: WorkM
 			val generation = previous + 1L
 			val batchName = "${MigrationBatchWork.TAG}:manual:${UUID.randomUUID()}"
 			OneTimeWorkRequestBuilder<MigrationBatchWorker>()
-				.setInputData(MigrationBatchWork.input(request))
+				.setInputData(MigrationBatchWork.input(request, origin))
 				.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
 				.keepResultsForAtLeast(30, TimeUnit.DAYS)
 				.apply { MigrationBatchWork.tags(request, generation, batchName).forEach { addTag(it) } }

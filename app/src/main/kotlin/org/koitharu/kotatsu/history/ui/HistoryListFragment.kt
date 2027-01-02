@@ -55,6 +55,12 @@ import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 
 @AndroidEntryPoint
 class HistoryListFragment : MangaListFragment() {
+	override val personalRatingSpace: FavouriteSpace?
+		get() = if (arguments?.getInt(EXTRA_FAVOURITE_SPACE, -1) == FavouriteSpace.PRIVATE.dbValue) {
+			FavouriteSpace.PRIVATE
+		} else {
+			org.koitharu.kotatsu.core.nav.RatingRoute.read(arguments)
+		}
 
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
 

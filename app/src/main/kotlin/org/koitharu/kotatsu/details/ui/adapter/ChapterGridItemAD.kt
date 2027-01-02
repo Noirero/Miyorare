@@ -40,6 +40,8 @@ fun chapterGridItemAD(
 			item.personalMetadata,
 			accentColorProvider() ?: context.getThemeColor(androidx.appcompat.R.attr.colorPrimary),
 			context.getThemeColor(materialR.attr.colorOnSurfaceVariant),
+			item.ratingsAllowed,
+			item.notesAllowed,
 		)
 		binding.imageViewBookmarked.imageTintList = accentColorProvider()?.let { ColorStateList.valueOf(it) }
 			?: context.getThemeColorStateList(androidx.appcompat.R.attr.colorPrimary)

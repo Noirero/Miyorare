@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.nav.router
+import org.koitharu.kotatsu.core.nav.RatingRoute
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.main.ui.hasSharedSearchBar
@@ -60,8 +62,8 @@ class DiscoveryHubFragment : Fragment() {
 					onFilter = viewModel::selectFilter,
 					onRefresh = viewModel::refresh,
 					onSearch = ::openTrackerSearch,
-					onItem = { startActivity(TrackerCatalogActivity.detailsIntent(requireContext(), it)) },
-					onSection = { startActivity(TrackerCatalogActivity.sectionIntent(requireContext(), it)) },
+					onItem = { startNormalTrackerCatalog(TrackerCatalogActivity.detailsIntent(requireContext(), it)) },
+					onSection = { startNormalTrackerCatalog(TrackerCatalogActivity.sectionIntent(requireContext(), it)) },
 					onAttribution = { router.openExternalBrowser(providerHome(state.request.service)) },
 					scrollRequests = scrollRequests,
 					showLocalSearch = (activity as? MainActivity)?.hasSharedSearchBar() != true,
@@ -70,17 +72,17 @@ class DiscoveryHubFragment : Fragment() {
 					mangaBakaPersonal = mangaBakaPersonal,
 					onAccountLogin = { startAccountAuth(state.request.service) },
 					onAccountProfile = { account.profileUrl?.let(router::openExternalBrowser) },
-					onAccountMyList = { router.openScrobblerSettings(state.request.service) },
+					onAccountMyList = { router.openScrobblerSettings(state.request.service, FavouriteSpace.NORMAL) },
 					onAccountManage = router::openSettings,
 					onAccountLogout = viewModel::logoutAccount,
 					onMangaBakaPersonalRetry = viewModel::retryMangaBakaPersonal,
 					onMangaBakaReconnect = { startAccountAuth(ScrobblerService.MANGABAKA) },
 					onMangaBakaLibrarySeeAll = {
-						startActivity(TrackerCatalogActivity.mangaBakaLibraryIntent(requireContext(), state.request.filter))
+						startNormalTrackerCatalog(TrackerCatalogActivity.mangaBakaLibraryIntent(requireContext(), state.request.filter))
 					},
 					onMangaBakaExploreType = viewModel::selectMangaBakaExploreType,
 					onMangaBakaExploreSeeAll = { type ->
-						startActivity(TrackerCatalogActivity.mangaBakaExploreIntent(requireContext(), type))
+						startNormalTrackerCatalog(TrackerCatalogActivity.mangaBakaExploreIntent(requireContext(), type))
 					},
 				)
 			}
@@ -158,6 +160,10 @@ class DiscoveryHubFragment : Fragment() {
 
 	private fun openTrackerSearch() {
 		val request = viewModel.state.value.request
-		startActivity(TrackerCatalogActivity.searchIntent(requireContext(), request.service, request.filter))
+		startNormalTrackerCatalog(TrackerCatalogActivity.searchIntent(requireContext(), request.service, request.filter))
+	}
+
+	private fun startNormalTrackerCatalog(intent: android.content.Intent) {
+		startActivity(RatingRoute.attach(intent, FavouriteSpace.NORMAL))
 	}
 }

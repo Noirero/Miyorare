@@ -30,6 +30,9 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.nav.RatingRoute
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.scrobbling.common.data.TrackerScoreWrite
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
@@ -82,6 +85,18 @@ class MangaUpdatesRepositoryTest {
 	}
 	private suspend fun manga(id: Long = 41) = db.getMangaDao().upsert(MangaEntity(id, "Source title", null, "file:///fixture-$id.cbz", "file:///fixture-$id.cbz", 0f, false, null, "", null, null, null, null, "LOCAL", null))
 	private suspend fun linked(repo: MangaUpdatesRepository) { manga(); repo.createRate(41, target) }
+	private suspend fun <T> verifiedEdit(block: suspend () -> T): T {
+		val dao = db.getScrobblingDao()
+		val row = checkNotNull(dao.find(6, 41))
+		if (!row.hasVerifiedScore()) dao.confirmScore(row, user.id, row.rating, 1L)
+		val confirmed = checkNotNull(dao.find(6, 41))
+		return withContext(TrackerScoreWrite(confirmed, user.id, confirmed.scoreUpdatedAt + 1) {
+			sessions.snapshot()?.user?.id
+		}) { block() }
+	}
+
+	private fun scopedSelector(manga: Manga) =
+		SavedStateHandle(mapOf(AppRouter.KEY_MANGA to ParcelableManga(manga))).also { RatingRoute.write(it, FavouriteSpace.NORMAL) }
 	private fun mutations() = transport.requests.filter { it.path.startsWith("/v1/lists/series") && it.method == "POST" }
 
 	@Test fun loginVerifiesProfileBeforePersistingSessionAndNeverPersistsPassword() = runBlocking {
@@ -194,7 +209,7 @@ class MangaUpdatesRepositoryTest {
 	@Test fun statusAndVolumeEditsPreserveUnrelatedProgressAndUseVerifiedListTypes() = runBlocking {
 		val repo = repository(); linked(repo)
 		for ((status, listId) in listOf("wish" to 77L, "read" to 42L, "complete" to 88L, "hold" to 99L, "unfinished" to 111L)) {
-			repo.updateRate(0, 41, 0.8f, status, "unsupported note", true)
+			repo.updateRate(0, 41, null, status, "unsupported note", true)
 			assertEquals(status, db.getScrobblingDao().find(6, 41)?.status)
 			assertEquals(listId, transport.remote!!.getValue("list_id").jsonPrimitive.long)
 		}
@@ -206,10 +221,10 @@ class MangaUpdatesRepositoryTest {
 
 	@Test fun ratingEditsUseTenPointScaleAndZeroExplicitlyRemovesRating() = runBlocking {
 		val repo = repository(); linked(repo)
-		repo.updateRate(0, 41, 0.7f, "read", null, false)
+		verifiedEdit { repo.updateRate(0, 41, 0.7f, "read", null, false) }
 		assertEquals(7f, transport.rating!!, 0f)
 		assertEquals(0.7f, db.getScrobblingDao().find(6, 41)!!.rating, 0f)
-		repo.updateRate(0, 41, 0f, "read", null, false)
+		verifiedEdit { repo.updateRate(0, 41, 0f, "read", null, false) }
 		assertNull(transport.rating)
 		assertTrue(transport.requests.any { it.method == "DELETE" && it.path.endsWith("/rating") })
 		assertTrue(mutations().isEmpty())
@@ -423,7 +438,12 @@ class MangaUpdatesRepositoryTest {
 					db.getScrobblingDao().upsert(ScrobblingEntity(6, 0, 41, target + 1, "wish", 2, null, 0.2f))
 				}
 			}
-			try { repo.updateRate(0, 41, 0.6f, if (path.contains("lists/series")) "complete" else null, null, false); fail("Expected stale association") } catch (_: CancellationException) { }
+			try {
+				verifiedEdit {
+					repo.updateRate(0, 41, 0.6f, if (path.contains("lists/series")) "complete" else null, null, false)
+				}
+				fail("Expected stale association")
+			} catch (_: CancellationException) { }
 			assertTrue(mutations().isEmpty())
 			assertTrue(transport.requests.none { it.method in setOf("PUT", "DELETE") && it.path.endsWith("/rating") })
 		}
@@ -598,7 +618,7 @@ class MangaUpdatesRepositoryTest {
 		val store = ViewModelStore()
 		val vm = withContext(Dispatchers.Main) {
 			ScrobblingSelectorViewModel(
-				SavedStateHandle(mapOf(AppRouter.KEY_MANGA to ParcelableManga(selectorManga()))),
+				scopedSelector(selectorManga()),
 				linkedSetOf(tracker(ScrobblerService.ANILIST), tracker(ScrobblerService.MAL)),
 				readHistory = { error("A Private cursor must not supply status or chapter during linking") }, database = db,
 			).also { store.put("selector", it) }
@@ -662,7 +682,7 @@ class MangaUpdatesRepositoryTest {
 		val viewModels = ViewModelStore()
 		val selector = withContext(Dispatchers.Main) {
 			ScrobblingSelectorViewModel(
-				SavedStateHandle(mapOf(AppRouter.KEY_MANGA to ParcelableManga(sourceManga))),
+				scopedSelector(sourceManga),
 				setOf(MangaUpdatesScrobbler(repo, db, mangaRepositoryFactory)),
 				readHistory = { seed ->
 					enteredHistory.complete(Unit)

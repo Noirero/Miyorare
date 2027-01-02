@@ -13,6 +13,11 @@
 		android:title="@string/edit" />
 
 	<item
+		android:id="@+id/action_confirm_tracker_score"
+		android:icon="@drawable/ic_star_rate"
+		android:title="@string/confirm_tracker_score" />
+
+	<item
 		android:id="@+id/action_unregister"
 		android:icon="@drawable/ic_delete"
 		android:title="@string/remove" />

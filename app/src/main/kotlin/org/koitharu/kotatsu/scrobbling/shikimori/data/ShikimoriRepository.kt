@@ -18,6 +18,8 @@ import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.parsers.util.parseJsonArray
 import org.koitharu.kotatsu.parsers.util.toAbsoluteUrl
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
+import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
+import org.koitharu.kotatsu.scrobbling.common.data.bindTrackerAccount
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.scrobbling.common.domain.TrackerDetailsProvider
@@ -76,6 +78,7 @@ class ShikimoriRepository @Inject constructor(
 		get() = storage.accessToken != null
 
 	override suspend fun authorize(code: String?) {
+		val generation = storage.sessionGeneration.value
 		val body = FormBody.Builder()
 		body.add("client_id", clientId)
 		body.add("client_secret", clientSecret)
@@ -91,16 +94,16 @@ class ShikimoriRepository @Inject constructor(
 			.post(body.build())
 			.url("${BASE_URL}oauth/token")
 		val response = okHttp.newCall(request.build()).await().parseJson()
-		storage.accessToken = response.getString("access_token")
-		storage.refreshToken = response.getString("refresh_token")
+		storage.saveCredentials(generation, response.getString("access_token"), response.getString("refresh_token"), code != null)
 	}
 
 	override suspend fun loadUser(): ScrobblerUser {
+		val generation = storage.loginGeneration
 		val request = Request.Builder()
 			.get()
 			.url("${BASE_URL}api/users/whoami")
 		val response = okHttp.newCall(request.build()).await().parseJson()
-		return ShikimoriUser(response).also { storage.user = it }
+		return ShikimoriUser(response).also { storage.saveUser(generation, it) }
 	}
 
 	override val cachedUser: ScrobblerUser?
@@ -181,7 +184,7 @@ class ShikimoriRepository @Inject constructor(
 			.addQueryParameter("target_id", scrobblerMangaId.toString())
 			.addQueryParameter("target_type", "Manga")
 			.build()
-		val response = okHttp.newCall(Request.Builder().url(url).get().build()).await().parseJsonArray()
+		val response = okHttp.newCall(Request.Builder().url(url).get().bindTrackerAccount().build()).await().parseJsonArray()
 		return response.optJSONObject(0)
 	}
 
@@ -208,7 +211,7 @@ class ShikimoriRepository @Inject constructor(
 	override suspend fun updateRate(
 		rateId: Int,
 		mangaId: Long,
-		rating: Float,
+		rating: Float?,
 		status: String?,
 		comment: String?,
 		setStartDate: Boolean,
@@ -217,7 +220,7 @@ class ShikimoriRepository @Inject constructor(
 		payload.put(
 			"user_rate",
 			JSONObject().apply {
-				put("score", rating.toString())
+				if (rating != null) put("score", rating.toString())
 				if (comment != null) {
 					put("text", comment)
 				}
@@ -226,13 +229,14 @@ class ShikimoriRepository @Inject constructor(
 				}
 			},
 		)
+		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.SHIKIMORI.id, mangaId, rateId)
 		val url = BASE_URL.toHttpUrl().newBuilder()
 			.addPathSegment("api")
 			.addPathSegment("v2")
 			.addPathSegment("user_rates")
 			.addPathSegment(rateId.toString())
 			.build()
-		val request = Request.Builder().url(url).patch(payload.toRequestBody()).build()
+		val request = Request.Builder().url(url).patch(payload.toRequestBody()).bindTrackerAccount().build()
 		val response = okHttp.newCall(request).await().parseJson()
 		saveRate(response, mangaId)
 	}
@@ -256,7 +260,7 @@ class ShikimoriRepository @Inject constructor(
 			comment = json.getString("text"),
 			rating = (json.getDouble("score").toFloat() / 10f).coerceIn(0f, 1f),
 		)
-		db.getScrobblingDao().upsert(entity)
+		db.getScrobblingDao().saveProviderResponse(entity)
 		return entity
 	}
 

@@ -23,6 +23,8 @@ class PrivateFavouritesSession @Inject constructor(
 	private val mutableUnlocked = MutableStateFlow(security.protection == PrivateFavouritesProtection.NONE)
 	val isUnlocked = mutableUnlocked.asStateFlow()
 	private val generation = MutableStateFlow(0L)
+	private val ratingGeneration = MutableStateFlow(0L)
+	@Volatile private var foregroundForRating = false
 	// Saved migration intents cannot resume across a lock or process death.
 	@Volatile internal var migrationSession = java.util.UUID.randomUUID().toString()
 		private set
@@ -41,6 +43,7 @@ class PrivateFavouritesSession @Inject constructor(
 	/** A later unlock must never resume a dialog or transfer from an earlier session. */
 	internal inner class Access {
 		private val openedAt = generation.value
+		private val ratingOpenedAt = ratingGeneration.value
 		private val granted = isUnlocked.value
 
 		fun isValid() = granted &&
@@ -49,6 +52,12 @@ class PrivateFavouritesSession @Inject constructor(
 
 		suspend fun awaitRevocation() {
 			if (isValid()) generation.first { it != openedAt }
+		}
+
+		fun isValidForRating() = isValid() && foregroundForRating && ratingGeneration.value == ratingOpenedAt
+
+		suspend fun awaitRatingRevocation() {
+			if (isValidForRating()) ratingGeneration.first { it != ratingOpenedAt }
 		}
 	}
 
@@ -67,6 +76,7 @@ class PrivateFavouritesSession @Inject constructor(
 		mutableUnlocked.value = false
 		migrationSession = java.util.UUID.randomUUID().toString()
 		generation.value++
+		ratingGeneration.value++
 	}
 
 	internal fun canExportLegacyJourney() = security.permitsLegacyExport {
@@ -74,6 +84,7 @@ class PrivateFavouritesSession @Inject constructor(
 	}
 
 	override fun onStart(owner: LifecycleOwner) {
+		foregroundForRating = true
 		if (security.protection == PrivateFavouritesProtection.NONE) {
 			unlock()
 			return
@@ -86,6 +97,8 @@ class PrivateFavouritesSession @Inject constructor(
 	}
 
 	override fun onStop(owner: LifecycleOwner) {
+		foregroundForRating = false
+		ratingGeneration.value++
 		if (security.protection == PrivateFavouritesProtection.NONE) {
 			unlock()
 		} else {

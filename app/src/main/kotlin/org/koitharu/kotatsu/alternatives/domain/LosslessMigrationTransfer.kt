@@ -376,18 +376,7 @@ class LosslessMigrationTransfer @Inject constructor(
 				conflict("Destination manga already has different scrobbling state for ${source.scrobbler}", MigrationConflictReason.TRACKING_STATE)
 			}
 			if (target == null) {
-				dao.upsert(
-					ScrobblingEntity(
-						scrobbler = source.scrobbler,
-						id = source.id,
-						mangaId = newId,
-						targetId = source.targetId,
-						status = source.status,
-						chapter = source.chapter,
-						comment = source.comment,
-						rating = source.rating,
-					),
-				)
+				dao.upsert(source.copy(mangaId = newId))
 				migrated += source.scrobbler
 			}
 			dao.delete(source.scrobbler, oldId)
@@ -443,7 +432,8 @@ class LosslessMigrationTransfer @Inject constructor(
 
 	private fun sameScrobbling(a: ScrobblingEntity, b: ScrobblingEntity): Boolean =
 		a.targetId == b.targetId && a.status == b.status && a.chapter == b.chapter &&
-			a.comment == b.comment && a.rating == b.rating
+			a.comment == b.comment && a.rating == b.rating &&
+			a.scoreAccountId == b.scoreAccountId && a.scoreUpdatedAt == b.scoreUpdatedAt
 
 	private fun samePath(a: String, b: String): Boolean =
 		runCatching { File(a).canonicalPath }.getOrDefault(File(a).absolutePath) ==

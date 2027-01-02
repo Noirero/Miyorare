@@ -61,9 +61,9 @@ class DetailsInteractor @Inject constructor(
 			}
 	}
 
-	fun observeScrobblingInfo(mangaId: Long): Flow<List<ScrobblingInfo>> {
+	fun observeScrobblingInfo(mangaId: Long, scoreOrigin: FavouriteSpace? = null): Flow<List<ScrobblingInfo>> {
 		return combine(
-			scrobblers.map { it.observeScrobblingInfo(mangaId) },
+			scrobblers.map { it.observeScrobblingInfo(mangaId, scoreOrigin) },
 		) { scrobblingInfo ->
 			scrobblingInfo.filterNotNull()
 		}

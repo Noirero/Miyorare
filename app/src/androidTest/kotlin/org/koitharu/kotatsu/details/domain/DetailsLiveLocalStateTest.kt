@@ -153,7 +153,7 @@ class DetailsLiveLocalStateTest {
 		try {
 			val item = awaitChapters(first) { true }.single { it.personalKey == key }
 			val original = ChapterPersonalMetadata(2, "Existing note")
-			chapterPersonalRepository.set(manga, key, original.rating, original.note, BookmarkAccess.normal)
+			chapterPersonalRepository.set(manga, key, original.rating, original.note, BookmarkAccess.normal, ratingsAllowed = true)
 			awaitChapters(first) { list -> list.any { it.personalKey == key && it.personalMetadata == original } }
 			awaitChapters(second) { list -> list.any { it.personalKey == key && it.personalMetadata == original } }
 
@@ -164,7 +164,7 @@ class DetailsLiveLocalStateTest {
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { first.saveChapterPersonal(4, "Updated https://example.com") }
 			withTimeout(5_000L) { first.isSavingChapterPersonal.first { !it } }
 			val updated = ChapterPersonalMetadata(4, "Updated https://example.com")
-			assertEquals(updated, chapterPersonalRepository.get(manga.id, key, BookmarkAccess.normal))
+			assertEquals(updated, chapterPersonalRepository.get(manga.id, key, BookmarkAccess.normal, ratingsAllowed = true))
 			awaitChapters(first) { list -> list.any { it.personalKey == key && it.personalMetadata == updated } }
 			val secondItem = awaitChapters(second) { list -> list.any { it.personalKey == key && it.personalMetadata == updated } }
 				.single { it.personalKey == key }
@@ -172,7 +172,7 @@ class DetailsLiveLocalStateTest {
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { second.editChapterPersonal(secondItem) }
 			withTimeout(5_000L) { second.chapterPersonalEditor.first { it != null } }
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { second.dismissChapterPersonalEditor() }
-			assertEquals(updated, chapterPersonalRepository.get(manga.id, key, BookmarkAccess.normal))
+			assertEquals(updated, chapterPersonalRepository.get(manga.id, key, BookmarkAccess.normal, ratingsAllowed = true))
 
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { second.editChapterPersonal(secondItem) }
 			withTimeout(5_000L) { second.chapterPersonalEditor.first { it != null } }
@@ -183,7 +183,7 @@ class DetailsLiveLocalStateTest {
 			assertEquals(0, first.reloads.get())
 			assertEquals(0, second.reloads.get())
 		} finally {
-			chapterPersonalRepository.set(manga, key, null, null, BookmarkAccess.normal)
+			chapterPersonalRepository.set(manga, key, null, null, BookmarkAccess.normal, ratingsAllowed = true)
 		}
 	}
 
@@ -595,6 +595,7 @@ class DetailsLiveLocalStateTest {
 		settings, interactor, bookmarksRepository, historyRepository, scheduler, destinations, space,
 		deleteLocal, events, mangaDataRepository, repositories, chapterPersonalRepository,
 		chapterProgressRepository, localContentReader,
+		ratingRouteSpace = space,
 	) {
 		val reloads = AtomicInteger()
 		override fun reload() { reloads.incrementAndGet() }

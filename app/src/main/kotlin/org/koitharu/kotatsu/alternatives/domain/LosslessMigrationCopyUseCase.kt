@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.alternatives.domain
 
+import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
+
 import androidx.room.withTransaction
 import dagger.Reusable
 import kotlinx.coroutines.sync.Mutex
@@ -15,7 +17,6 @@ import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.reader.ui.config.MangaReaderProfileStore
-import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import javax.inject.Inject
 
@@ -55,6 +56,10 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 			database.withTransaction {
 				checkLibraryAdmission(oldManga.id, newManga.id)
 				copyRoom(plan)
+				database.transferChapterRatings(
+					oldManga, newManga, plan.chapterTargets.mapValues { it.value.id },
+					org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, copy = true,
+				)
 			}
 		} catch (error: Throwable) {
 			if (preparedReaderProfile) {
@@ -174,18 +179,7 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 				conflict("Destination manga already has different scrobbling state for ${source.scrobbler}", MigrationConflictReason.TRACKING_STATE)
 			}
 			if (target == null) {
-				dao.upsert(
-					ScrobblingEntity(
-						scrobbler = source.scrobbler,
-						id = source.id,
-						mangaId = newId,
-						targetId = source.targetId,
-						status = source.status,
-						chapter = source.chapter,
-						comment = source.comment,
-						rating = source.rating,
-					),
-				)
+				dao.upsert(source.copy(mangaId = newId))
 			}
 		}
 	}
@@ -304,7 +298,8 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 
 	private fun sameScrobbling(a: ScrobblingEntity, b: ScrobblingEntity): Boolean =
 		a.targetId == b.targetId && a.status == b.status && a.chapter == b.chapter &&
-			a.comment == b.comment && a.rating == b.rating
+			a.comment == b.comment && a.rating == b.rating &&
+			a.scoreAccountId == b.scoreAccountId && a.scoreUpdatedAt == b.scoreUpdatedAt
 
 	private fun HistoryEntity.copyForCopy(mangaId: Long, chapterId: Long, chaptersCount: Int) = HistoryEntity(
 		mangaId = mangaId,

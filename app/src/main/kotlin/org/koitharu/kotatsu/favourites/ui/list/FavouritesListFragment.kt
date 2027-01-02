@@ -155,6 +155,10 @@ internal fun AlertDialog.applyTransferPalette(palette: org.koitharu.kotatsu.core
 
 @AndroidEntryPoint
 class FavouritesListFragment : MangaListFragment() {
+	override val personalRatingSpace: FavouriteSpace?
+		get() = viewModel.favouriteSpace.takeIf { space ->
+			arguments?.getInt(EXTRA_FAVOURITE_SPACE, -1) == space.dbValue
+		}
 
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
 	@Inject lateinit var transferSession: PrivateFavouritesSession
@@ -703,7 +707,7 @@ class FavouritesListFragment : MangaListFragment() {
 			style = settings.miyorareDesignStyle,
 			space = viewModel.favouriteSpace,
 			selecting = { selectedItemsIds.isNotEmpty() },
-			openMember = { mangaId -> router.openDetails(mangaId) },
+			openMember = { mangaId -> router.openDetails(mangaId, ratingSpace = personalRatingSpace) },
 		)
 		return MangaListAdapter(
 			listener = this,
@@ -1514,9 +1518,9 @@ class FavouritesListFragment : MangaListFragment() {
 							Snackbar.make(root, R.string.library_group_created, Snackbar.LENGTH_LONG)
 								.setAction(R.string.library_group_view_group) {
 									startActivity(
-										Intent(requireContext(), FavouritesActivity::class.java)
+										org.koitharu.kotatsu.core.nav.RatingRoute.attach(Intent(requireContext(), FavouritesActivity::class.java)
 											.putExtra(FavouritesActivity.EXTRA_LIBRARY_GROUP_ID, groupId)
-											.putExtra(EXTRA_FAVOURITE_SPACE, viewModel.favouriteSpace.dbValue),
+											.putExtra(EXTRA_FAVOURITE_SPACE, viewModel.favouriteSpace.dbValue), personalRatingSpace),
 									)
 								}.also { bar -> palette?.let { bar.setActionTextColor(it.primary) } }.show()
 						}
@@ -1684,7 +1688,7 @@ class FavouritesListFragment : MangaListFragment() {
 			.setTitle(item.member.displayTitle)
 			.setItems(actions) { _, which ->
 				when (which) {
-					0 -> router.openDetails(item.manga)
+					0 -> router.openDetails(item.manga, ratingSpace = personalRatingSpace)
 					1 -> router.openMangaOverrideConfig(item.manga)
 					2 -> confirmRemoveLibraryGroupMember(group, item)
 				}

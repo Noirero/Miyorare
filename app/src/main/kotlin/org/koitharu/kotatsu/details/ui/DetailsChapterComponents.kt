@@ -1508,7 +1508,7 @@ internal fun InlineChapterCard(
 				val ratingDescription = item.personalMetadata.rating?.let {
 					stringResource(R.string.chapter_personal_rating_value, it)
 				} ?: stringResource(R.string.chapter_personal_unrated)
-				IconButton(
+				if (item.ratingsAllowed) IconButton(
 					onClick = onPersonalClick,
 					modifier = Modifier.semantics {
 						selected = personal.isRated
@@ -1526,6 +1526,14 @@ internal fun InlineChapterCard(
 							modifier = Modifier.size(20.dp),
 						)
 					}
+				}
+				else if (item.notesAllowed) IconButton(onClick = onPersonalClick) {
+					Icon(
+						painter = painterResource(R.drawable.ic_export_notes),
+						contentDescription = stringResource(R.string.chapter_personal_note),
+						tint = secondaryColor,
+						modifier = Modifier.size(20.dp),
+					)
 				}
 				if (item.isBookmarked) {
 					Icon(

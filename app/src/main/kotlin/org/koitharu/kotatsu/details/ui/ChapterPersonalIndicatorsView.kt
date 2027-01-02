@@ -60,16 +60,21 @@ class ChapterPersonalIndicatorsView @JvmOverloads constructor(context: Context, 
 		note.isClickable = listener != null
 	}
 
-	fun bind(metadata: ChapterPersonalMetadata, accent: Int, inactive: Int) {
+	fun bind(metadata: ChapterPersonalMetadata, accent: Int, inactive: Int, ratingsAllowed: Boolean, notesAllowed: Boolean) {
 		val presentation = metadata.presentation(resources.configuration.locales[0])
 		note.isVisible = presentation.hasNote
 		note.imageTintList = ColorStateList.valueOf(accent)
 		number.text = presentation.ratingText.orEmpty()
-		number.isVisible = presentation.isRated
+		number.isVisible = ratingsAllowed && presentation.isRated
 		number.setTextColor(accent)
-		star.isActivated = presentation.isRated
-		star.imageTintList = ColorStateList.valueOf(if (presentation.isRated) accent else inactive)
-		star.contentDescription = if (metadata.rating == null) context.getString(R.string.chapter_personal_unrated)
-			else context.getString(R.string.chapter_personal_rating_value, metadata.rating)
+		star.isActivated = ratingsAllowed && presentation.isRated
+		star.isVisible = ratingsAllowed || notesAllowed
+		star.setImageResource(if (ratingsAllowed) R.drawable.ic_star_rate else R.drawable.ic_export_notes)
+		star.imageTintList = ColorStateList.valueOf(if (ratingsAllowed && presentation.isRated) accent else inactive)
+		star.contentDescription = when {
+			!ratingsAllowed -> context.getString(R.string.chapter_personal_note)
+			metadata.rating == null -> context.getString(R.string.chapter_personal_unrated)
+			else -> context.getString(R.string.chapter_personal_rating_value, metadata.rating)
+		}
 	}
 }

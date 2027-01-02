@@ -46,6 +46,7 @@ class ScrobblingInfoSheet :
 	private var scrobblerIndex: Int = -1
 
 	private var menu: PopupMenu? = null
+	private var displayedEntry: ScrobblingInfo? = null
 
 	// Guard so programmatically reflecting the loaded status doesn't fire an update back to the server.
 	private var isBindingStatus = false
@@ -85,6 +86,7 @@ class ScrobblingInfoSheet :
 
 		menu = PopupMenu(binding.root.context, binding.buttonMenu).apply {
 			inflate(R.menu.opt_scrobbling)
+			this.menu.findItem(R.id.action_confirm_tracker_score).isVisible = viewModel.canConfirmTrackerScore
 			setForceShowIcon(true)
 			this.menu.setOptionalIconsVisibleCompat(true)
 			this.menu.adjustPopupMenuIcons(binding.root.resources)
@@ -96,6 +98,7 @@ class ScrobblingInfoSheet :
 		viewModel.clearTrackerVolume()
 		super.onDestroyView()
 		menu = null
+		displayedEntry = null
 	}
 
 	override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
@@ -107,9 +110,10 @@ class ScrobblingInfoSheet :
 	}
 
 	private fun onRatingChanged(rating: Float) {
+		val entry = displayedEntry ?: return
 		viewBinding?.textViewRatingValue?.text = formatRating(rating)
 		viewModel.updateScrobbling(
-			index = scrobblerIndex,
+			entry = entry,
 			rating = rating / StarRatingView.MAX_RATING,
 			status = currentStatus(),
 		)
@@ -149,9 +153,10 @@ class ScrobblingInfoSheet :
 				return@setOnCheckedStateChangeListener
 			}
 			val status = checkedIds.firstOrNull()?.let { ScrobblingStatus.entries.getOrNull(it - 1) } ?: return@setOnCheckedStateChangeListener
+			val entry = displayedEntry ?: return@setOnCheckedStateChangeListener
 			viewModel.updateScrobbling(
-				index = scrobblerIndex,
-				rating = binding.ratingBar.rating / StarRatingView.MAX_RATING,
+				entry = entry,
+				rating = null,
 				status = status,
 			)
 		}
@@ -164,11 +169,17 @@ class ScrobblingInfoSheet :
 
 	private fun onScrobblingInfoChanged(scrobblings: List<ScrobblingInfo>) {
 		val scrobbling = scrobblings.getOrNull(scrobblerIndex)
-		if (scrobbling == null) {
+		val previous = displayedEntry
+		if (scrobbling == null || (previous != null &&
+				(previous.scrobbler != scrobbling.scrobbler || previous.targetId != scrobbling.targetId ||
+					previous.entryId != scrobbling.entryId || previous.accountId != scrobbling.accountId))
+		) {
+			displayedEntry = null
 			dismissAllowingStateLoss()
 			return
 		}
 		val binding = viewBinding ?: return
+		displayedEntry = scrobbling
 		val mangaUpdates = scrobbling.scrobbler == ScrobblerService.MANGAUPDATES
 		binding.buttonMangaupdatesVolume.isVisible = mangaUpdates && viewModel.trackerVolume.value.isRequested
 		binding.chipGroupStatus.findViewById<Chip>(ScrobblingStatus.RE_READING.ordinal + 1)?.isVisible = !mangaUpdates
@@ -176,6 +187,8 @@ class ScrobblingInfoSheet :
 		binding.textViewTitle.text = scrobbling.title
 		binding.textViewService.setText(scrobbling.scrobbler.titleResId)
 		binding.ratingBar.rating = scrobbling.rating * StarRatingView.MAX_RATING
+		binding.ratingBar.isVisible = scrobbling.scoreConfirmed
+		binding.textViewRatingValue.isVisible = scrobbling.scoreConfirmed
 		binding.textViewRatingValue.text = formatRating(binding.ratingBar.rating)
 		binding.textViewDescription.text = scrobbling.description?.sanitize()
 		isBindingStatus = true
@@ -218,6 +231,7 @@ class ScrobblingInfoSheet :
 
 	override fun onMenuItemClick(item: MenuItem): Boolean {
 		when (item.itemId) {
+			R.id.action_confirm_tracker_score -> viewModel.confirmTrackerScore(displayedEntry ?: return false)
 			R.id.action_browser -> {
 				val url = viewModel.scrobblingInfo.value.getOrNull(scrobblerIndex)?.externalUrl ?: return false
 				if (!router.openExternalBrowser(url, getString(R.string.open_in_browser))) {
@@ -237,7 +251,7 @@ class ScrobblingInfoSheet :
 			R.id.action_edit -> {
 				val manga = viewModel.manga.value ?: return false
 				val scrobblerService = viewModel.scrobblingInfo.value.getOrNull(scrobblerIndex)?.scrobbler
-				activity?.router?.showScrobblingSelectorSheet(manga, scrobblerService)
+				activity?.router?.showScrobblingSelectorSheet(manga, scrobblerService, viewModel.ratingSpace)
 				dismiss()
 			}
 		}

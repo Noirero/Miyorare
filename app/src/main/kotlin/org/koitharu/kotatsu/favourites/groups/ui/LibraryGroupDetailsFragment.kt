@@ -92,7 +92,7 @@ class LibraryGroupDetailsFragment : BaseFragment<FragmentLibraryGroupDetailsBind
 						onLoadNext = viewModel::loadNextMembers,
 						onToggleMember = viewModel::toggleMember,
 						onRefreshMember = viewModel::refreshMember,
-						onOpenMember = { member -> router.openDetails(member.manga) },
+						onOpenMember = { member -> router.openDetails(member.manga, ratingSpace = viewModel.ratingSpace) },
 						onChapterClick = ::openChapter,
 						onEditGroup = ::openEditGroup,
 						onManageMembers = ::openMemberManager,
@@ -148,6 +148,7 @@ class LibraryGroupDetailsFragment : BaseFragment<FragmentLibraryGroupDetailsBind
 			.branch(chapter.branch)
 			.state(position)
 			.libraryGroup(viewModel.groupId, viewModel.favouriteSpace.dbValue)
+			.ratingSpace(viewModel.ratingSpace)
 			.build()
 		router.openReader(intent)
 	}
@@ -508,7 +509,7 @@ class LibraryGroupDetailsFragment : BaseFragment<FragmentLibraryGroupDetailsBind
 					arrayOf(getString(R.string.library_group_open_member), getString(R.string.library_group_remove_member)),
 				) { _, which ->
 					when (which) {
-						0 -> router.openDetails(item.manga)
+						0 -> router.openDetails(item.manga, ratingSpace = viewModel.ratingSpace)
 						1 -> {
 							manager?.dismiss()
 							confirmRemoveGroupMember(group, item)

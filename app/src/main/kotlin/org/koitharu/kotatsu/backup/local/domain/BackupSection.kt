@@ -14,13 +14,13 @@ enum class BackupSection(
 	HISTORY("history", R.string.history),
 	CATEGORIES("categories", R.string.categories),
 	FAVOURITES("favourites", R.string.favourites),
-	LIBRARY_GROUPS("library_groups", R.string.library_groups),
+	LIBRARY_GROUPS("library_groups_v2", R.string.library_groups),
 	BOOKMARKS("bookmarks", R.string.bookmarks),
 	SETTINGS("settings", R.string.settings),
 	SETTINGS_READER_GRID("reader_grid", R.string.reader_actions),
 	SOURCES("sources", R.string.remote_sources),
 	SOURCE_SETTINGS("source_settings", R.string.backup_include_source_settings),
-	SCROBBLING("scrobbling", R.string.tracking),
+	SCROBBLING("scrobbling_v2", R.string.tracking),
 	STATS("statistics", R.string.reading_stats),
 	CHAPTERS("chapters", R.string.chapters),
 	FEED("feed", R.string.feed),
@@ -31,6 +31,8 @@ enum class BackupSection(
 
 		fun of(entry: ZipEntry): BackupSection? {
 			val name = entry.name.lowercase(Locale.ROOT)
+			if (name == "library_groups") return LIBRARY_GROUPS
+			if (name == "scrobbling") return SCROBBLING
 			return entries.find { it.entryName == name }
 		}
 	}

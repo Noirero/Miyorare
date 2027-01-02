@@ -198,7 +198,9 @@ class MigrationYokaiFlowContractTest {
 			sourceStrategy = MigrationSourceStrategy.MOST_CHAPTERS,
 			extraSearchParams = "uncensored",
 		)
-		val restored = MigrationBatchWork.request(MigrationBatchWork.input(request))
+		val restored = MigrationBatchWork.request(MigrationBatchWork.input(
+			request, org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal,
+		))
 
 		assertEquals(request.mangaId, restored.mangaId)
 		assertEquals(request.action, restored.action)

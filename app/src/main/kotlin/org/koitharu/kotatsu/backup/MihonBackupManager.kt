@@ -1007,7 +1007,7 @@ class MihonBackupManager @Inject constructor(
           db.getBookmarksDao().importChapterMarks(item.bookmarks, FavouriteSpace.NORMAL.dbValue)
         }
         item.scrobblings.forEach {
-          db.getScrobblingDao().upsert(it)
+          db.getScrobblingDao().restoreProgress(it)
           restoredTracking++
         }
       }

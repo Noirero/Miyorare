@@ -28,6 +28,13 @@ import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerUser
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblingInfo
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblingStatus
 import java.util.EnumMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.scrobbling.common.data.TrackerScoreWrite
+import org.koitharu.kotatsu.scrobbling.common.data.TrackerAccountRequest
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 abstract class Scrobbler(
 	protected val db: MangaDatabase,
@@ -39,6 +46,7 @@ abstract class Scrobbler(
 
 	private val infoCache = LongSparseArray<ScrobblerMangaInfo>()
 	protected val statuses = EnumMap<ScrobblingStatus, String>(ScrobblingStatus::class.java)
+	private val scoreWrites = Mutex()
 
 	val user: Flow<ScrobblerUser> = flow {
 		repository.cachedUser?.let { emit(it) }
@@ -66,7 +74,7 @@ abstract class Scrobbler(
 		if (wasAlreadyTracked) {
 			return db.getScrobblingDao().find(scrobblerService.id, mangaId)?.chapter?.let { it <= 0 } != false
 		}
-		updateScrobblingInfo(mangaId, rating = 0f, fallbackStatus, comment = null, forceStartDate = true)
+		updateScrobblingInfo(mangaId, rating = null, fallbackStatus, comment = null, forceStartDate = true)
 		return true
 	}
 
@@ -77,7 +85,7 @@ abstract class Scrobbler(
 		if (isPrivateOnly(manga.id)) return
 		repository.updateRate(entity.id, entity.mangaId, number)
 		if (isNotStarted(entity.status)) {
-			updateScrobblingInfo(manga.id, entity.rating, ScrobblingStatus.READING, entity.comment)
+			updateScrobblingInfo(manga.id, null, ScrobblingStatus.READING, entity.comment)
 		}
 	}
 
@@ -134,46 +142,78 @@ abstract class Scrobbler(
 
 	fun isNotStarted(status: String?): Boolean = status == statuses[ScrobblingStatus.PLANNED]
 
+	internal suspend fun confirmNormalScore(info: ScrobblingInfo, origin: FavouriteSpace?): Boolean =
+		scoreWrites.withLock {
+			if (origin != FavouriteSpace.NORMAL || info.accountId == null ||
+				!repository.isAuthorized || isPrivateOnly(info.mangaId)
+			) return@withLock false
+			val account = repository.loadUser().id
+			if (account != info.accountId) return@withLock false
+			val current = db.getScrobblingDao().findAll(info.mangaId)
+				.singleOrNull { it.scrobbler == scrobblerService.id } ?: return@withLock false
+			if (!current.matchesDisplayedLink(info)) return@withLock false
+			val stamp = maxOf(System.currentTimeMillis(), current.scoreUpdatedAt + 1)
+			val remote = withContext(TrackerAccountRequest(account)) { repository.refreshRate(current) }
+			if (repository.cachedUser?.id != account || !current.matchesLink(remote) || isPrivateOnly(info.mangaId)) return@withLock false
+			db.getScrobblingDao().confirmScore(current, account, remote.rating, stamp)
+		}
+
 	suspend fun updateScrobblingInfo(
 		mangaId: Long,
-		@FloatRange(from = 0.0, to = 1.0) rating: Float,
+		@FloatRange(from = 0.0, to = 1.0) rating: Float?,
 		status: ScrobblingStatus?,
 		comment: String?,
 		forceStartDate: Boolean = false,
-	) {
-		if (isPrivateOnly(mangaId)) return
+		scoreOrigin: FavouriteSpace? = null,
+		expectedEntry: ScrobblingInfo? = null,
+	) = scoreWrites.withLock {
+		if (isPrivateOnly(mangaId)) return@withLock
 		val entity = requireNotNull(db.getScrobblingDao().find(scrobblerService.id, mangaId)) {
 			"Scrobbling info for manga $mangaId not found"
 		}
-		if (isPrivateOnly(mangaId)) return
+		if (expectedEntry != null && !entity.matchesDisplayedLink(expectedEntry)) return@withLock
+		val account = repository.cachedUser?.id.takeIf { repository.isAuthorized }
+		if (rating != null && (scoreOrigin != FavouriteSpace.NORMAL || account == null ||
+				expectedEntry?.accountId != account || entity.scoreAccountId != account || !entity.hasVerifiedScore())
+		) return@withLock
+		val stamp = maxOf(System.currentTimeMillis(), entity.scoreUpdatedAt + 1)
 		val statusString = statuses[status]
 		val isStartingToRead = status == ScrobblingStatus.READING && entity.status != statusString
-		repository.updateRate(
-			rateId = entity.id,
-			mangaId = entity.mangaId,
-			rating = rating * ratingMax,
-			status = statusString,
-			comment = comment,
-			setStartDate = forceStartDate || isStartingToRead,
-		)
+		if (isPrivateOnly(mangaId) || (rating != null && repository.cachedUser?.id != account)) return@withLock
+		val proof = if (rating != null && account != null) {
+			TrackerScoreWrite(entity, account, stamp) { repository.cachedUser?.id.takeIf { repository.isAuthorized } }
+		} else EmptyCoroutineContext
+		withContext(proof) {
+			repository.updateRate(
+				rateId = entity.id,
+				mangaId = entity.mangaId,
+				rating = rating?.times(ratingMax),
+				status = statusString,
+				comment = comment,
+				setStartDate = forceStartDate || isStartingToRead,
+			)
+		}
 	}
 
-	fun observeScrobblingInfo(mangaId: Long): Flow<ScrobblingInfo?> {
+	private fun ScrobblingEntity.matchesDisplayedLink(info: ScrobblingInfo): Boolean =
+		scrobbler == info.scrobbler.id && mangaId == info.mangaId && targetId == info.targetId && id == info.entryId
+
+	fun observeScrobblingInfo(mangaId: Long, scoreOrigin: FavouriteSpace? = null): Flow<ScrobblingInfo?> {
 		return db.getScrobblingDao().observe(scrobblerService.id, mangaId)
 			.map { entity ->
 				when {
 					entity == null -> null
 					isPrivateOnly(mangaId) -> entity.toLocalScrobblingInfo()
-					else -> entity.toScrobblingInfo(checkPrivacy = true)
+					else -> entity.toScrobblingInfo(checkPrivacy = true, scoreOrigin = scoreOrigin)
 				}
 			}
 	}
 
-	fun observeAllScrobblingInfo(): Flow<List<ScrobblingInfo>> {
+	fun observeAllScrobblingInfo(scoreOrigin: FavouriteSpace? = null): Flow<List<ScrobblingInfo>> {
 		return db.getScrobblingDao().observe(scrobblerService.id)
 			.mapLatest { entities ->
 				coroutineScope {
-					entities.map { entity -> async { entity.toScrobblingInfo(checkPrivacy = false) } }
+					entities.map { entity -> async { entity.toScrobblingInfo(checkPrivacy = false, scoreOrigin = scoreOrigin) } }
 						.awaitAll()
 				}.filterNotNull()
 			}
@@ -197,7 +237,7 @@ abstract class Scrobbler(
 			chapter = chapter,
 			totalChapters = 0,
 			comment = comment,
-			rating = rating,
+			rating = 0f,
 			title = manga?.title.orEmpty(),
 			coverUrl = manga?.coverUrl.orEmpty(),
 			description = null,
@@ -205,7 +245,9 @@ abstract class Scrobbler(
 		)
 	}
 
-	private suspend fun ScrobblingEntity.toScrobblingInfo(checkPrivacy: Boolean): ScrobblingInfo? {
+	private suspend fun ScrobblingEntity.toScrobblingInfo(
+		checkPrivacy: Boolean, scoreOrigin: FavouriteSpace? = null,
+	): ScrobblingInfo? {
 		if (checkPrivacy && isPrivateOnly(mangaId)) return toLocalScrobblingInfo()
 		var mangaInfo = infoCache.get(targetId)
 		if (mangaInfo == null) {
@@ -216,6 +258,10 @@ abstract class Scrobbler(
 			infoCache.put(targetId, mangaInfo)
 		}
 		if (checkPrivacy && isPrivateOnly(mangaId)) return toLocalScrobblingInfo()
+		val account = repository.cachedUser?.id.takeIf {
+			scoreOrigin == FavouriteSpace.NORMAL && repository.isAuthorized && !isPrivateOnly(mangaId)
+		}
+		val canShowScore = account != null && account == scoreAccountId && hasVerifiedScore()
 		return ScrobblingInfo(
 			scrobbler = scrobblerService,
 			mangaId = mangaId,
@@ -224,11 +270,14 @@ abstract class Scrobbler(
 			chapter = chapter,
 			totalChapters = mangaInfo.totalChapters,
 			comment = comment,
-			rating = rating,
+			rating = if (canShowScore) rating else 0f,
 			title = mangaInfo.name,
 			coverUrl = mangaInfo.cover,
 			description = mangaInfo.descriptionHtml.parseAsHtml().sanitize(),
 			externalUrl = mangaInfo.url,
+			scoreConfirmed = canShowScore,
+			entryId = id,
+			accountId = account,
 		)
 	}
 }

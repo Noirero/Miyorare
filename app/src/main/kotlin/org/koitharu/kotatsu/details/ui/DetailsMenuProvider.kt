@@ -169,7 +169,7 @@ class DetailsMenuProvider(
 			}
 
 			R.id.action_scrobbling -> {
-				router.showScrobblingSelectorSheet(manga, null)
+				router.showScrobblingSelectorSheet(manga, null, viewModel.ratingSpace)
 			}
 
 			R.id.action_shortcut -> {

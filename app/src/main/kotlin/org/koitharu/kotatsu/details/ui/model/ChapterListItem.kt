@@ -21,6 +21,8 @@ data class ChapterListItem(
 	val lastReadPage: Int? = null,
 	val lastReadTotalPages: Int? = null,
 	val isSwipeBookmarked: Boolean = false,
+	val ratingsAllowed: Boolean = false,
+	val notesAllowed: Boolean = true,
 ) : ListModel {
 
 	private var cachedTitle: String? = null
@@ -151,7 +153,7 @@ data class ChapterListItem(
 		if (previousState !is ChapterListItem) {
 			return super.getChangePayload(previousState)
 		}
-		return if (chapter == previousState.chapter && personalMetadata == previousState.personalMetadata && lastReadPage == previousState.lastReadPage && lastReadTotalPages == previousState.lastReadTotalPages && isSwipeBookmarked == previousState.isSwipeBookmarked && flags != previousState.flags) {
+		return if (chapter == previousState.chapter && personalMetadata == previousState.personalMetadata && lastReadPage == previousState.lastReadPage && lastReadTotalPages == previousState.lastReadTotalPages && isSwipeBookmarked == previousState.isSwipeBookmarked && ratingsAllowed == previousState.ratingsAllowed && notesAllowed == previousState.notesAllowed && flags != previousState.flags) {
 			flags
 		} else {
 			super.getChangePayload(previousState)

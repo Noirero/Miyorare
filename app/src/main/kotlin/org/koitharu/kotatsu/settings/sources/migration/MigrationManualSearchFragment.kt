@@ -117,7 +117,9 @@ class MigrationManualSearchFragment : BaseComposeSettingsFragment(R.string.manga
 			configKey: String,
 			initialTargetSource: String?,
 			initialTargetId: Long?,
+			origin: org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess,
 		) = Bundle().apply {
+			org.koitharu.kotatsu.core.nav.RatingRoute.setProof(this, origin.space)
 			putLong(ARG_MANGA_ID, mangaId)
 			putStringArray(ARG_SOURCE_NAMES, selectedSourceNames.toTypedArray())
 			putString(ARG_STRATEGY, strategy.name)

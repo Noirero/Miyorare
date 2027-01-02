@@ -987,8 +987,8 @@ class ChapterPersistenceRegressionTest {
 			val repository = org.koitharu.kotatsu.details.data.ChapterPersonalRepository(migrated)
 			val manga = SampleData.mangaDetails.copy(id = 901L)
 			val key = org.koitharu.kotatsu.details.data.ChapterPersonalKey.of(SampleData.chapter)
-			repository.set(manga, key, 5, "Peak chapter", BookmarkAccess.normal)
-			assertEquals(5, repository.get(manga.id, key, BookmarkAccess.normal).rating)
+			repository.set(manga, key, 5, "Peak chapter", BookmarkAccess.normal, ratingsAllowed = true)
+			assertEquals(5, repository.get(manga.id, key, BookmarkAccess.normal, ratingsAllowed = true).rating)
 		} finally { migrated.close() }
 		val reopened = Room.databaseBuilder(context, MangaDatabase::class.java, MIGRATION_DB_NAME).build()
 		try {
@@ -1007,7 +1007,7 @@ class ChapterPersistenceRegressionTest {
 		val otherSource = a.copy(source = "OTHER_SOURCE")
 		withDatabase { db ->
 			val repository = org.koitharu.kotatsu.details.data.ChapterPersonalRepository(db)
-			repository.set(manga, a, 5, "Peak chapter", BookmarkAccess.normal)
+			repository.set(manga, a, 5, "Peak chapter", BookmarkAccess.normal, ratingsAllowed = true)
 			db.getChaptersDao().replaceAll(manga.id, checkNotNull(manga.chapters).reversed().withIndex().toEntities(manga.id))
 			db.getChaptersDao().gc(listOf(manga.id))
 			db.getMangaDao().cleanup(emptySet())
@@ -1016,18 +1016,18 @@ class ChapterPersistenceRegressionTest {
 			assertTrue(repository.get(manga.id, b, BookmarkAccess.normal).isEmpty)
 			assertTrue(repository.get(manga.id, otherSource, BookmarkAccess.normal).isEmpty)
 			assertTrue(repository.get(903L, a, BookmarkAccess.normal).isEmpty)
-			repository.set(manga.copy(id = 903L), a, 1, "Other manga", BookmarkAccess.normal)
-			assertEquals(5, repository.get(manga.id, a, BookmarkAccess.normal).rating)
+			repository.set(manga.copy(id = 903L), a, 1, "Other manga", BookmarkAccess.normal, ratingsAllowed = true)
+			assertEquals(5, repository.get(manga.id, a, BookmarkAccess.normal, ratingsAllowed = true).rating)
 		}
 		withDatabase { db ->
 			val repository = org.koitharu.kotatsu.details.data.ChapterPersonalRepository(db)
-			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(5, "Peak chapter"), repository.get(manga.id, a, BookmarkAccess.normal))
-			repository.set(manga, a, 4, "Edited", BookmarkAccess.normal)
-			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(4, "Edited"), repository.get(manga.id, a, BookmarkAccess.normal))
+			assertEquals(ChapterPersonalMetadata(5, "Peak chapter"), repository.get(manga.id, a, BookmarkAccess.normal, ratingsAllowed = true))
+			repository.set(manga, a, 4, "Edited", BookmarkAccess.normal, ratingsAllowed = true)
+			assertEquals(ChapterPersonalMetadata(4, "Edited"), repository.get(manga.id, a, BookmarkAccess.normal, ratingsAllowed = true))
 			assertEquals(1, db.getChapterPersonalDao().findAll(listOf(manga.id)).size)
-			repository.set(manga, a, 4, "   ", BookmarkAccess.normal)
-			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(4), repository.get(manga.id, a, BookmarkAccess.normal))
-			repository.set(manga, a, null, "Note only", BookmarkAccess.normal)
+			repository.set(manga, a, 4, "   ", BookmarkAccess.normal, ratingsAllowed = true)
+			assertEquals(ChapterPersonalMetadata(4), repository.get(manga.id, a, BookmarkAccess.normal, ratingsAllowed = true))
+			repository.set(manga, a, null, "Note only", BookmarkAccess.normal, ratingsAllowed = true)
 			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(note = "Note only"), repository.get(manga.id, a, BookmarkAccess.normal))
 			repository.set(manga, a, null, "", BookmarkAccess.normal)
 			assertTrue(repository.get(manga.id, a, BookmarkAccess.normal).isEmpty)
@@ -1037,13 +1037,14 @@ class ChapterPersistenceRegressionTest {
 	}
 
 	@Test
-	fun sameChapterKeepsNotesSeparateAndRatingSharedAcrossLockAndReplay() = runTest {
+	fun sameChapterKeepsNotesAndRatingsSeparateAcrossLockAndReplay() = runTest {
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		val context = instrumentation.targetContext
 		val db = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
 		lateinit var session: PrivateFavouritesSession
 		instrumentation.runOnMainSync {
 			session = PrivateFavouritesSession(PrivateFavouritesSecurityStore(context))
+			session.onStart(ProcessLifecycleOwner.get())
 			session.unlock()
 		}
 		try {
@@ -1054,22 +1055,22 @@ class ChapterPersistenceRegressionTest {
 			val manga = SampleData.mangaDetails
 			val key = org.koitharu.kotatsu.details.data.ChapterPersonalKey.of(SampleData.chapter)
 			val secret = "أهلاً 🌱\nOnly in Private".repeat(30)
-			val normalWrite = async(Dispatchers.IO) { repository.set(manga, key, 4, "Normal note", normal) }
-			val privateWrite = async(Dispatchers.IO) { repository.set(manga, key, 4, secret, vault) }
+			val normalWrite = async(Dispatchers.IO) { repository.set(manga, key, 4, "Normal note", normal, ratingsAllowed = true) }
+			val privateWrite = async(Dispatchers.IO) { repository.set(manga, key, 5, secret, vault, ratingsAllowed = true) }
 			normalWrite.await()
 			privateWrite.await()
-			assertEquals(ChapterPersonalMetadata(4, "Normal note"), repository.observe(manga.id, normal).first()[key])
-			assertEquals(ChapterPersonalMetadata(rating = 4), repository.observe(manga.id, normal, notesAllowed = false).first()[key])
-			repository.set(manga, key, 3, null, normal, notesAllowed = false)
-			assertEquals(ChapterPersonalMetadata(3, "Normal note"), repository.get(manga.id, key, normal))
-			repository.set(manga, key, 4, null, normal, notesAllowed = false)
-			assertEquals(ChapterPersonalMetadata(4, secret), repository.observe(manga.id, vault).first()[key])
+			assertEquals(ChapterPersonalMetadata(4, "Normal note"), repository.observe(manga.id, normal, ratingsAllowed = true).first()[key])
+			assertEquals(ChapterPersonalMetadata(rating = 4), repository.observe(manga.id, normal, notesAllowed = false, ratingsAllowed = true).first()[key])
+			repository.set(manga, key, 3, null, normal, notesAllowed = false, ratingsAllowed = true)
+			assertEquals(ChapterPersonalMetadata(3, "Normal note"), repository.get(manga.id, key, normal, ratingsAllowed = true))
+			repository.set(manga, key, 4, null, normal, notesAllowed = false, ratingsAllowed = true)
+			assertEquals(ChapterPersonalMetadata(5, secret), repository.observe(manga.id, vault, ratingsAllowed = true).first()[key])
 			assertEquals("Normal note", db.getChapterPersonalDao().findAll(listOf(manga.id)).single().note)
 			assertEquals(1, dao.count(1))
 			val archived = dao.list(1, 1, 0).single()
 			assertTrue(archived.createdAt > 0)
 			assertEquals("Normal note", dao.list(0, 1, 0).single().text)
-			repository.set(manga, key, 4, null, vault)
+			repository.set(manga, key, null, null, vault, ratingChanged = false)
 			dao.restore(archived)
 			assertNull(repository.get(manga.id, key, vault).note)
 			assertEquals("Normal note", repository.get(manga.id, key, normal).note)
@@ -1093,11 +1094,15 @@ class ChapterPersistenceRegressionTest {
 			assertEquals("Normal title", dao.find(manga.id, "", "", 0)?.text)
 			assertEquals("Private title", dao.find(target.id, "", "", 1)?.text)
 			assertEquals(secret, dao.find(target.id, key.source, key.url, 1)?.text)
+			instrumentation.runOnMainSync { session.onStop(ProcessLifecycleOwner.get()) }
+			assertTrue(runCatching { repository.set(manga, key, 1, null, vault, ratingsAllowed = true) }.isFailure)
+			instrumentation.runOnMainSync { session.onStart(ProcessLifecycleOwner.get()) }
+			assertEquals(5, repository.get(manga.id, key, BookmarkAccess.open(FavouriteSpace.PRIVATE, session), ratingsAllowed = true).rating)
 			session.lock()
 			session.unlock()
-			assertTrue(runCatching { repository.set(manga, key, 1, "old draft", vault) }.isFailure)
+			assertTrue(runCatching { repository.set(manga, key, 1, "old draft", vault, ratingsAllowed = true) }.isFailure)
 			assertTrue(repository.observe(manga.id, vault).first().isEmpty())
-			assertEquals(ChapterPersonalMetadata(4, "Normal note"), repository.get(manga.id, key, normal))
+			assertEquals(ChapterPersonalMetadata(4, "Normal note"), repository.get(manga.id, key, normal, ratingsAllowed = true))
 		} finally {
 			instrumentation.runOnMainSync { ProcessLifecycleOwner.get().lifecycle.removeObserver(session) }
 			db.close()
@@ -1111,11 +1116,11 @@ class ChapterPersistenceRegressionTest {
 			val manga = SampleData.mangaDetails.copy(id = 904L)
 			val chapters = (1L..3L).map { id -> SampleData.chapter.copy(id = id, url = "/chapter/$id", title = "Source title $id") }
 			val keys = chapters.map { org.koitharu.kotatsu.details.data.ChapterPersonalKey.of(it) }
-			repository.set(manga, keys[0], 4, "Hama vs manusia sangat menarik", BookmarkAccess.normal)
+			repository.set(manga, keys[0], 4, "Hama vs manusia sangat menarik", BookmarkAccess.normal, ratingsAllowed = true)
 			repository.set(manga, keys[1], null, "Pertemuan dengan karakter baru", BookmarkAccess.normal)
 			// The same chapter locator on another title must not supply a matching note here.
 			repository.set(manga.copy(id = 905L), keys[1], 5, "HAMA from another title", BookmarkAccess.normal)
-			val observed = withTimeout(5000L) { repository.observe(manga.id, BookmarkAccess.normal).first() }
+			val observed = withTimeout(5000L) { repository.observe(manga.id, BookmarkAccess.normal, ratingsAllowed = true).first() }
 			val rows = chapters.mapIndexed { index, chapter -> ChapterListItem(
 				chapter, flags = ChapterListItem.FLAG_UNREAD, personalKey = keys[index],
 				personalMetadata = observed[keys[index]] ?: ChapterPersonalMetadata(),
@@ -1128,7 +1133,7 @@ class ChapterPersistenceRegressionTest {
 			assertTrue(rows.filterChapterSearch("", "never mentioned").isEmpty())
 			assertTrue(rows === rows.filterChapterSearch("", " \t "))
 			assertTrue(rows.dropLast(1).filterChapterSearch("", "hama").isEmpty())
-			assertEquals(observed, withTimeout(5000L) { repository.observe(manga.id, BookmarkAccess.normal).first() })
+			assertEquals(observed, withTimeout(5000L) { repository.observe(manga.id, BookmarkAccess.normal, ratingsAllowed = true).first() })
 		}
 	}
 
@@ -1277,6 +1282,7 @@ class ChapterPersistenceRegressionTest {
 			.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as org.koitharu.kotatsu.stats.ui.StatsActivity
 		val compose = activity.findViewById<ComposeView>(org.koitharu.kotatsu.R.id.composeView)
 		val metadata = mutableStateOf(ChapterPersonalMetadata())
+		val palette = mutableStateOf(org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.CUSTOM to false)
 		val editing = mutableStateOf(false)
 		val query = mutableStateOf("")
 		var downloads = 0
@@ -1286,10 +1292,15 @@ class ChapterPersistenceRegressionTest {
 		try {
 			instrumentation.runOnMainSync {
 				compose.setContent {
-					MaterialTheme {
-						val item = ChapterListItem(source, ChapterListItem.FLAG_UNREAD, personalMetadata = metadata.value)
+					val (preset, dark) = palette.value
+					val colors = org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors(
+						org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+						darkTheme = dark, amoled = false, effectLevel = org.koitharu.kotatsu.core.prefs.VisualEffectLevel.LIGHT,
+					).colorScheme
+					MaterialTheme(colorScheme = colors) {
+						val item = ChapterListItem(source, ChapterListItem.FLAG_UNREAD, personalMetadata = metadata.value, ratingsAllowed = true)
 						Column {
-							InlineChapterCard(item, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.LIGHT, Color.Blue,
+							InlineChapterCard(item, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.LIGHT, colors.primary,
 								onClick = { reads++ }, onDownloadClick = { downloads++ }, onManageClick = {}, onPersonalClick = { editing.value = true }, onNoteClick = {})
 							ChapterNoteSearch(query.value, { query.value = it }, { exits++ })
 						}
@@ -1298,6 +1309,7 @@ class ChapterPersistenceRegressionTest {
 							saving = false,
 							privateSpace = false,
 							notesAllowed = true,
+							ratingsAllowed = true,
 							onDismiss = { editing.value = false },
 							onSave = { rating, note ->
 								metadata.value = ChapterPersonalMetadata.normalized(rating, note)
@@ -1311,6 +1323,16 @@ class ChapterPersistenceRegressionTest {
 			val hasNote = context.getString(org.koitharu.kotatsu.R.string.chapter_personal_view_note)
 			val states = listOf(ChapterPersonalMetadata(), ChapterPersonalMetadata(note = "Note")) +
 				(1..5).flatMap { listOf(ChapterPersonalMetadata(it), ChapterPersonalMetadata(it, "Peak")) } + ChapterPersonalMetadata()
+			for (theme in listOf(
+				org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.CUSTOM to false,
+				org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.EMERALD to false,
+				org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.EMERALD to true,
+			)) {
+				instrumentation.runOnMainSync { palette.value = theme }
+				waitForDetailsCompose(compose) { tree ->
+					tree.any { it.config.getOrNull(SemanticsProperties.Selected) == false }
+				}
+			}
 			for (state in states) {
 				instrumentation.runOnMainSync { metadata.value = state }
 				waitForDetailsCompose(compose) { tree ->

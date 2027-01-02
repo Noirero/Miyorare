@@ -113,6 +113,8 @@ class KotatsuMigrationUseCase @Inject constructor(
 		/** No predefined Mihon equivalent for this Kotatsu source. */
 		data object NoMapping : Outcome
 
+		data object RatingSpaceUnknown : Outcome
+
 		/** Re-keying threw. */
 		data class Failed(val message: String?) : Outcome
 	}

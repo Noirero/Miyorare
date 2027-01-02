@@ -228,6 +228,7 @@
     <string name="kotatsu_migration_progress">Migrating… %1$d/%2$d</string>
     <string name="kotatsu_migration_complete">Migration finished</string>
     <string name="kotatsu_migration_result">Converted %1$d of %2$d manga</string>
+    <string name="rating_migration_unscoped">Titles kept in place because the rating space could not be verified: %1$d</string>
     <string name="kotatsu_migration_missing_extensions">Install these extensions to read them: %1$s</string>
     <string name="recommended_to_install">Recommended for your library</string>
     <string name="recommended_extension_subtitle">Needed by manga in your library</string>
@@ -1703,9 +1704,14 @@
 	<string name="note_space_expired">Reopen the title in its reading space before editing the note.</string>
 	<string name="reading_note_title">Note</string>
 	<string name="note_migration_blocked">Migration stopped because a note could not be matched to the destination safely.</string>
-	<string name="backup_private_notes_choice">Choose whether this backup file will contain Private notes.</string>
-	<string name="backup_without_private_notes">Without Private notes</string>
-	<string name="backup_include_private_notes">Include Private notes</string>
+	<string name="backup_private_notes_choice">Choose whether this backup file will contain Private notes and chapter ratings.</string>
+	<string name="backup_without_private_notes">Without Private notes and ratings</string>
+	<string name="backup_include_private_notes">Include Private notes and ratings</string>
+	<string name="backup_chapter_ratings_skipped">Chapter ratings kept on this device because their chapter could not be exported: %1$d.</string>
+	<string name="restore_chapter_ratings_skipped">Chapter ratings skipped because the rating or chapter identity could not be verified: %1$d.</string>
+	<string name="restore_legacy_private_ratings_skipped">Old chapter ratings skipped because the backup does not identify their space: %1$d.</string>
+	<string name="restore_group_tracking_conflicts">Existing tracker links kept because the backup points to a different title: %1$d.</string>
+	<string name="confirm_tracker_score">Use current tracker score</string>
 	<string name="backup_private_notes_expired">Backup cancelled because the Private session is no longer active. Open Private and try again.</string>
 	<string name="sync_content_notes">Normal reading notes</string>
 </resources>

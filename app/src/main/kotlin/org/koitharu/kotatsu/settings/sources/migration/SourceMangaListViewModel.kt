@@ -42,6 +42,9 @@ class SourceMangaListViewModel @Inject constructor(
 	private val sourcesRepository: MangaSourcesRepository,
 ) : ViewModel() {
 
+	// This screen lists the Normal migration library, including when a review opens with selected IDs.
+	internal val migrationOrigin = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal
+
 	val sourceTitle: String = savedStateHandle[SourceMangaListFragment.ARG_SOURCE_TITLE] ?: "Manga migration"
 	private val sourceKeys: List<String> = savedStateHandle.get<Array<String>>(SourceMangaListFragment.ARG_SOURCE_KEYS)
 		?.toList().orEmpty()
@@ -217,7 +220,7 @@ class SourceMangaListViewModel @Inject constructor(
 		if (state.value.scheduling || state.value.batchBusy || requests.isEmpty()) return
 		_state.update { it.copy(scheduling = true, failed = false) }
 		viewModelScope.launch {
-			runCatchingCancellable { batchScheduler.enqueue(requests) }
+			runCatchingCancellable { batchScheduler.enqueue(requests, migrationOrigin) }
 				.onSuccess { accepted -> _state.update { it.copy(scheduling = false, failed = !accepted, selectedIds = emptySet()) } }
 				.onFailure { _state.update { it.copy(scheduling = false, failed = true) } }
 		}

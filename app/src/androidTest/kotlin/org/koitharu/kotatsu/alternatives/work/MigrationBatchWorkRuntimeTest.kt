@@ -25,6 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.alternatives.domain.*
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.model.MissingMangaSource
@@ -76,7 +77,7 @@ class MigrationBatchWorkRuntimeTest {
 				database.getFavouritesDao().upsert(FavouriteEntity(id, categoryId.toLong(), 0, false, 1, 0))
 			}
 			val requests = ids.map { MigrationBatchRequest(it, "BATCH_RUNTIME", MigrationBatchAction.CHECK) }
-			assertTrue(scheduler.enqueue(requests + requests.first()))
+			assertTrue(scheduler.enqueue(requests + requests.first(), BookmarkAccess.normal))
 			val finished = withTimeout(120000) { scheduler.observe().first { works ->
 				val batch = works.mapNotNull(MigrationBatchWork::snapshot).filter { it.source == "BATCH_RUNTIME" }
 				batch.size == 3 && batch.none { it.running }
@@ -93,7 +94,9 @@ class MigrationBatchWorkRuntimeTest {
 					reopened.rawQuery("SELECT state, input, output FROM workspec WHERE id = ?", arrayOf(info.id.toString())).use { cursor ->
 						assertTrue(cursor.moveToFirst())
 						assertEquals(2, cursor.getInt(0)) // WorkManager SUCCEEDED; domain result remains explicit.
-						assertEquals("BATCH_RUNTIME", MigrationBatchWork.request(Data.fromByteArray(cursor.getBlob(1))).source)
+						val persisted = Data.fromByteArray(cursor.getBlob(1))
+						assertEquals("BATCH_RUNTIME", MigrationBatchWork.request(persisted).source)
+						assertSame(BookmarkAccess.normal, MigrationBatchWork.readOrigin(persisted))
 						assertEquals("NO_REPLACEMENT", Data.fromByteArray(cursor.getBlob(2)).getString("result_status"))
 					}
 				}
@@ -103,7 +106,10 @@ class MigrationBatchWorkRuntimeTest {
 			// Model a restart after source membership already committed/moved: replay must not mutate again.
 			database.getFavouritesDao().delete(ids.first())
 			val target = MigrationSelection("BATCH_NEW", 986900L, "stale-ready-fingerprint")
-			assertTrue(scheduler.enqueue(listOf(MigrationBatchRequest(ids.first(), "BATCH_RUNTIME", MigrationBatchAction.MIGRATE, target))))
+			assertTrue(scheduler.enqueue(
+				listOf(MigrationBatchRequest(ids.first(), "BATCH_RUNTIME", MigrationBatchAction.MIGRATE, target)),
+				BookmarkAccess.normal,
+			))
 			val replay = withTimeout(60000) { scheduler.observe().first { works ->
 				MigrationBatchPolicy.latest(works.mapNotNull(MigrationBatchWork::snapshot))[ids.first()]?.let {
 					it.generation > results.getValue(ids.first()).generation && !it.running
@@ -114,7 +120,7 @@ class MigrationBatchWorkRuntimeTest {
 			// Exercise a large graph while the root worker is guaranteed to remain RUNNING. The
 			// cancellation durability contract is specifically one current item + 499 never-started items.
 			val large = (1L..500L).map { MigrationBatchRequest(9_860_000L + it, "BATCH_LARGE", MigrationBatchAction.CHECK) }
-			assertTrue(scheduler.enqueue(large))
+			assertTrue(scheduler.enqueue(large, BookmarkAccess.normal))
 			withTimeout(60000) { LargeBatchGate.started.await() }
 			val queued = withTimeout(60000) { scheduler.observe().first { works ->
 				val largeWorks = works.filter { MigrationBatchWork.snapshot(it)?.source == "BATCH_LARGE" }
@@ -126,7 +132,7 @@ class MigrationBatchWorkRuntimeTest {
 			assertEquals(1, LargeBatchGate.starts.get())
 			assertEquals(1, queuedLarge.count { it.state == WorkInfo.State.RUNNING })
 			assertEquals(499, queuedLarge.count { it.state == WorkInfo.State.BLOCKED })
-			assertFalse(scheduler.enqueue(requests))
+			assertFalse(scheduler.enqueue(requests, BookmarkAccess.normal))
 			val batchName = queued.mapNotNull(MigrationBatchWork::snapshot).first { it.source == "BATCH_LARGE" }.batchName
 			scheduler.cancel(batchName)
 			val cancelled = withTimeout(60000) { scheduler.observe().first { works ->

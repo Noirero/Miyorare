@@ -462,7 +462,7 @@ class ReaderAchievementBackup(
 
 
 @Serializable
-class ScrobblingBackup(
+data class ScrobblingBackup(
 	@SerialName("scrobbler") val scrobbler: Int,
 	@SerialName("id") val id: Int,
 	@SerialName("manga_id") val mangaId: Long,
@@ -470,7 +470,12 @@ class ScrobblingBackup(
 	@SerialName("status") val status: String? = null,
 	@SerialName("chapter") val chapter: Int = 0,
 	@SerialName("comment") val comment: String? = null,
-	@SerialName("rating") val rating: Float = 0f,
+	@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+	@SerialName("rating") val rating: Float? = null,
+	@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+	@SerialName("score_account_id") val scoreAccountId: Long? = null,
+	@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+	@SerialName("score_updated_at") val scoreUpdatedAt: Long = 0L,
 ) {
 
 	constructor(entity: ScrobblingEntity) : this(
@@ -481,10 +486,12 @@ class ScrobblingBackup(
 		status = entity.status,
 		chapter = entity.chapter,
 		comment = entity.comment,
-		rating = entity.rating,
+		rating = entity.rating.takeIf { entity.hasVerifiedScore() },
+		scoreAccountId = entity.scoreAccountId.takeIf { entity.hasVerifiedScore() },
+		scoreUpdatedAt = entity.scoreUpdatedAt.takeIf { entity.hasVerifiedScore() } ?: 0L,
 	)
 
-	fun toEntity() = ScrobblingEntity(
+	fun toEntity(acceptScore: Boolean = false) = ScrobblingEntity(
 		scrobbler = scrobbler,
 		id = id,
 		mangaId = mangaId,
@@ -492,8 +499,12 @@ class ScrobblingBackup(
 		status = status,
 		chapter = chapter,
 		comment = comment,
-		rating = rating,
+		rating = rating?.takeIf { acceptScore && it in 0f..1f } ?: 0f,
+		scoreAccountId = scoreAccountId.takeIf { acceptScore && rating != null && rating in 0f..1f },
+		scoreUpdatedAt = scoreUpdatedAt.takeIf { acceptScore && it in 1L until Long.MAX_VALUE } ?: 0L,
 	)
+
+	fun withoutScore() = copy(rating = null, scoreAccountId = null, scoreUpdatedAt = 0L)
 }
 
 @Serializable

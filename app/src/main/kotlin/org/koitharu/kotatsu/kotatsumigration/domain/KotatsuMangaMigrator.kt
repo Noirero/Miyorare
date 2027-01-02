@@ -104,6 +104,11 @@ class KotatsuMangaMigrator @Inject constructor(
 		val newManga = oldManga.copy(id = newId, url = newUrl, source = newSource, chapters = migratedChapters)
 		database.withTransaction {
 			// This legacy converter retires the entire parent and has no workspace argument.
+			if (database.getChapterRatingsDao().hasRating(oldId) || database.getChapterPersonalDao().hasRating(oldId) ||
+				database.getScrobblingDao().hasRating(oldId)
+			) {
+				throw KotatsuMigrationRatingSpaceException()
+			}
 			if (database.getBookmarksDao().hasBookmarks(oldId)) throw BookmarkMigrationException()
 			if (database.getReadingNotesDao().activeForTitle(oldId, 0).isNotEmpty() ||
 				database.getReadingNotesDao().activeForTitle(oldId, 1).isNotEmpty()
@@ -256,7 +261,15 @@ class KotatsuMangaMigrator @Inject constructor(
 			// scrobbling — no manga FK, so move explicitly and delete the old rows
 			val scrobblingDao = database.getScrobblingDao()
 			val oldScrobblings = scrobblingDao.findAll(oldId)
+			val destinationScrobblings = scrobblingDao.findAll(newId).groupBy { it.scrobbler }
 			for (s in oldScrobblings) {
+				val scoredDestination = destinationScrobblings[s.scrobbler].orEmpty()
+					.filter { it.rating != 0f || it.hasVerifiedScore() }
+				if (scoredDestination.isNotEmpty()) {
+					val match = scoredDestination.singleOrNull { it.targetId == s.targetId && it.id == s.id }
+					if (match != null && match.chapter < s.chapter) scrobblingDao.upsert(match.copy(chapter = s.chapter))
+					continue
+				}
 				scrobblingDao.upsert(
 					ScrobblingEntity(
 						scrobbler = s.scrobbler,
@@ -293,6 +306,8 @@ class KotatsuMangaMigrator @Inject constructor(
 		return newId
 	}
 }
+
+internal class KotatsuMigrationRatingSpaceException : IllegalStateException()
 
 internal fun MangaChapter.forMihonSource(source: MangaSource): MangaChapter = url.toMihonUrl().let { newUrl ->
 	copy(

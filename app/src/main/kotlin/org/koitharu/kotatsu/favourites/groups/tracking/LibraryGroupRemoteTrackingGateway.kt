@@ -85,7 +85,7 @@ class LibraryGroupRemoteTrackingGateway @Inject constructor(
 		ScrobblerService.KITSU -> kitsuSync(rate.rateId, progress)
 		ScrobblerService.SHIKIMORI -> shikimoriSync(rate.rateId, progress)
 		ScrobblerService.MANGAUPDATES -> throw UnsupportedOperationException("MangaUpdates does not support Library Group tracking")
-		ScrobblerService.MANGABAKA -> mangaBakaSync(rate, progress)
+		ScrobblerService.MANGABAKA -> mangaBakaSync(rate.targetId, progress)
 	}
 
 	private suspend fun aniListEnsure(targetId: Long): RemoteLibraryGroupRate {
@@ -342,21 +342,19 @@ class LibraryGroupRemoteTrackingGateway @Inject constructor(
 	}
 
 	private suspend fun mangaBakaSync(
-		current: RemoteLibraryGroupRate,
+		targetId: Long,
 		progress: Int,
 	): RemoteLibraryGroupRate {
-		val rating = (current.rating * 100f).toInt().coerceIn(0, 100)
+		// MangaBaka's v1 library update contract preserves omitted fields, including rating.
 		val payload = JSONObject()
-			.put("state", current.status ?: "reading")
 			.put("progress_chapter", progress.coerceAtLeast(0).takeIf { it > 0 } ?: JSONObject.NULL)
-			.put("rating", rating.takeIf { it > 0 } ?: JSONObject.NULL)
 		mangaBakaHttp.newCall(
 			Request.Builder()
-				.url("$MANGABAKA_API/my/library/${current.targetId}")
+				.url("$MANGABAKA_API/my/library/$targetId")
 				.put(payload.jsonBody())
 				.build(),
 		).await().parseJson()
-		return checkNotNull(mangaBakaLoad(current.targetId)) { "Unable to refresh MangaBaka tracking entry" }
+		return checkNotNull(mangaBakaLoad(targetId)) { "Unable to refresh MangaBaka tracking entry" }
 	}
 
 	private fun JSONObject.toMangaBakaRate(targetId: Long) = RemoteLibraryGroupRate(

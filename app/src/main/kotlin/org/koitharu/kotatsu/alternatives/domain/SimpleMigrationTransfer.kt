@@ -74,10 +74,15 @@ class SimpleMigrationTransfer @Inject constructor(
                         oldManga, newManga, targets.mapValues { it.value.id },
                         org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, copy = true, preserveUnmatched = true,
                     )
+                    val ratingsPreserved = database.transferChapterRatings(
+                        oldManga, newManga, targets.mapValues { it.value.id },
+                        org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal,
+                    )
                     val corePreserved = transferCore(oldManga, newManga, targets)
                     val optionalPreserved = transferOptional(oldManga, newManga, targets)
                     val additionalPreserved = preservesAdditionalState(oldId)
-                    val needsPreservation = corePreserved || optionalPreserved || additionalPreserved || preserved || notesPreserved
+                    val needsPreservation = corePreserved || optionalPreserved || additionalPreserved ||
+                        preserved || notesPreserved || ratingsPreserved
                     // The marker is an atomic commit checkpoint for both complete and
                     // partial transfers. The flag keeps their durable result distinct.
                     database.getMangaDao().markPreservedSource(oldId, newId, needsPreservation)

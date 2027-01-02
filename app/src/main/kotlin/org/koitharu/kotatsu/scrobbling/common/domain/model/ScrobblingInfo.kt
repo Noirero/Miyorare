@@ -16,6 +16,9 @@ data class ScrobblingInfo(
 	val coverUrl: String,
 	val description: CharSequence?,
 	val externalUrl: String,
+	val scoreConfirmed: Boolean = false,
+	internal val entryId: Int? = null,
+	internal val accountId: Long? = null,
 ) : ListModel {
 
 	override fun areItemsTheSame(other: ListModel): Boolean {

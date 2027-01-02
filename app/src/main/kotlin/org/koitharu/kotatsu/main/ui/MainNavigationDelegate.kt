@@ -677,7 +677,13 @@ class MainNavigationDelegate(
 
 	private fun instantiateFragment(fragmentClass: Class<out Fragment>): Fragment {
 		val classLoader = navBar.context.classLoader
-		return fragmentManager.fragmentFactory.instantiate(classLoader, fragmentClass.name)
+		return fragmentManager.fragmentFactory.instantiate(classLoader, fragmentClass.name).also { fragment ->
+			if (fragment is HistoryListFragment) {
+				val args = fragment.arguments ?: android.os.Bundle()
+				org.koitharu.kotatsu.core.nav.RatingRoute.setProof(args, org.koitharu.kotatsu.favourites.data.FavouriteSpace.NORMAL)
+				fragment.arguments = args
+			}
+		}
 	}
 
 	private fun observeSettings(lifecycleOwner: LifecycleOwner) {

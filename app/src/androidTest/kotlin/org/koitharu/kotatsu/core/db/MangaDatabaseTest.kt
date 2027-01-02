@@ -1,15 +1,29 @@
 package org.koitharu.kotatsu.core.db
 
 import androidx.room.Room
+import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
+import org.koitharu.kotatsu.core.db.entity.toEntity
+import org.koitharu.kotatsu.core.nav.RatingRoute
+import org.koitharu.kotatsu.details.data.ChapterPersonalKey
+import org.koitharu.kotatsu.details.data.ChapterPersonalRepository
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration46To47
 import org.koitharu.kotatsu.core.db.migrations.Migration47To48
 import org.koitharu.kotatsu.core.db.migrations.Migration56To57
@@ -28,6 +42,77 @@ class MangaDatabaseTest {
 	private val migrations = getDatabaseMigrations(context)
 
 	@Test
+	fun scopedRatingEditsAndReplayDoNotOverwriteTheOtherRoomOrNotes() = runBlocking {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val manga = SampleData.manga
+			val key = ChapterPersonalKey(manga.source.name, "/fixture")
+			database.getMangaDao().upsert(manga.toEntity())
+			val ratings = database.getChapterRatingsDao()
+			val repository = ChapterPersonalRepository(database)
+
+			listOf(
+				launch { ratings.edit(manga.id, FavouriteSpace.NORMAL.dbValue, key, 2) },
+				launch { ratings.edit(manga.id, FavouriteSpace.PRIVATE.dbValue, key, 5) },
+				launch {
+					repository.set(manga, key, null, "Normal note", BookmarkAccess.normal, ratingChanged = false)
+					database.getReadingNotesDao().edit(manga.id, key.source, key.url, FavouriteSpace.PRIVATE.dbValue, "Private note")
+				},
+			).joinAll()
+			val oldNormal = checkNotNull(ratings.find(manga.id, 0, key.source, key.url))
+			assertEquals(2, oldNormal.rating)
+			assertEquals(5, ratings.find(manga.id, 1, key.source, key.url)?.rating)
+			assertNull(repository.get(manga.id, key, BookmarkAccess.normal).rating)
+			repository.set(
+				manga, key, null, "stale editor value", BookmarkAccess.normal,
+				ratingsAllowed = true, noteChanged = false,
+			)
+			ratings.restore(oldNormal)
+			assertNull(ratings.find(manga.id, 0, key.source, key.url)?.rating)
+			assertEquals(5, ratings.find(manga.id, 1, key.source, key.url)?.rating)
+			assertEquals("Normal note", repository.get(manga.id, key, BookmarkAccess.normal).note)
+			assertEquals("Private note", database.getReadingNotesDao().find(manga.id, key.source, key.url, 1)?.text)
+		} finally {
+			database.close()
+		}
+	}
+
+	@Test
+	fun trackerRefreshAndLegacyBackupKeepTheLastConfirmedScore() = runBlocking {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val dao = database.getScrobblingDao()
+			val legacy = ScrobblingEntity(1, 2, 31, 32, "read", 3, null, 0.8f)
+			dao.upsert(legacy)
+			assertTrue(dao.find(1, 31)?.hasVerifiedScore() == false)
+			assertTrue(dao.confirmScore(legacy, 33, 0.8f, 400))
+			dao.saveProviderResponse(legacy.copy(rating = 0.2f, chapter = 8))
+			assertTrue(dao.restoreProgress(legacy.copy(rating = 0.1f, chapter = 9)))
+			assertTrue(dao.restoreProgress(legacy.copy(rating = 0.4f, chapter = 10, scoreAccountId = 34, scoreUpdatedAt = 500)))
+			assertTrue(dao.restoreProgress(legacy.copy(rating = 0.5f, chapter = 4, scoreAccountId = 33, scoreUpdatedAt = 300)))
+			assertEquals(legacy.copy(chapter = 10, scoreAccountId = 33, scoreUpdatedAt = 400), dao.find(1, 31))
+			assertTrue(dao.confirmScore(legacy, 33, 0f, 600))
+			assertTrue(dao.restoreProgress(legacy.copy(chapter = 11, scoreAccountId = 33, scoreUpdatedAt = 550)))
+			assertEquals(0f, checkNotNull(dao.find(1, 31)).rating, 0f)
+			assertEquals(11, dao.find(1, 31)?.chapter)
+		} finally {
+			database.close()
+		}
+	}
+
+	@Test
+	fun ratingRouteProofIsIndependentOfLegacyNavigationExtras() {
+		val old = SavedStateHandle(mapOf(EXTRA_FAVOURITE_SPACE to FavouriteSpace.NORMAL.dbValue))
+		assertNull(RatingRoute.read(old))
+		val forged = SavedStateHandle(mapOf("personal_rating_route" to android.os.Binder()))
+		assertNull(RatingRoute.read(forged))
+		FavouriteSpace.entries.forEach { space ->
+			RatingRoute.write(old, space)
+			assertEquals(space, RatingRoute.read(old))
+		}
+	}
+
+	@Test
 	fun v62UpgradePreservesLegacyChapterNoteAndRatingWithoutCreatingPrivateRows() = runTest {
 		val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "notes-test").toFile()
 		val file = dir.resolve("kotatsu-db")
@@ -44,6 +129,7 @@ class MangaDatabaseTest {
 			try {
 				val sql = fixture.openHelper.writableDatabase
 				sql.execSQL("DROP TABLE reading_notes")
+				sql.execSQL("DROP TABLE chapter_ratings")
 				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (1,'Book','u','u',0,0,'','x')")
 				sql.execSQL("INSERT INTO chapter_personal(manga_id,source,url,rating,note) VALUES (1,'x','/1',4,?)", arrayOf(text))
 				sql.execSQL("DROP TABLE room_master_table")
@@ -54,10 +140,13 @@ class MangaDatabaseTest {
 				try {
 					val sql = db.openHelper.writableDatabase
 					assertEquals(DATABASE_VERSION, sql.version)
+					migrations.single { it.startVersion == 62 }.migrate(sql)
 					migrations.last().migrate(sql)
 					val legacy = db.getChapterPersonalDao().find(1, "x", "/1")
 					assertEquals(text, legacy?.note)
-					assertEquals(4, legacy?.rating)
+					assertEquals(null, legacy?.rating)
+					assertEquals(4, db.getChapterRatingsDao().find(1, 0, "x", "/1")?.rating)
+					assertEquals(null, db.getChapterRatingsDao().find(1, 1, "x", "/1"))
 					assertEquals(text, db.getReadingNotesDao().find(1, "x", "/1", 0)?.text)
 					assertEquals(text, db.getReadingNotesDao().find(key.toLong(), "", "", 0)?.text)
 					assertEquals(2, db.getReadingNotesDao().count(0))
@@ -143,6 +232,7 @@ class MangaDatabaseTest {
 				val fixture = open()
 				try {
 					val sql = fixture.openHelper.writableDatabase
+					sql.execSQL("DROP TABLE chapter_ratings")
 					sql.execSQL("DROP TABLE bookmark_deletions")
 					sql.execSQL("DROP TABLE bookmarks")
 					sql.execSQL("""CREATE TABLE bookmarks(manga_id INTEGER NOT NULL, page_id INTEGER NOT NULL,
@@ -168,6 +258,10 @@ class MangaDatabaseTest {
 					for (id in 1..6) {
 						sql.execSQL("""INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
 							VALUES ($id,'Book$id','/$id','/$id',0,0,'','LOCAL')""")
+						sql.execSQL(
+							"INSERT INTO chapter_personal (manga_id,source,url,rating,note) VALUES (?,'LOCAL','/rated',?,?)",
+							arrayOf<Any>(id, id.coerceAtMost(5), "Legacy chapter note $id"),
+						)
 						if (id in listOf(1, 3, 4)) sql.execSQL("""INSERT INTO favourites
 							(manga_id,category_id,sort_key,pinned,created_at,deleted_at) VALUES ($id,1,$id,0,1,${if (id == 4) 50 else 0})""")
 						if (id in listOf(2, 3, 5)) sql.execSQL("""INSERT INTO private_favourites
@@ -234,7 +328,12 @@ class MangaDatabaseTest {
 						val bookmarks = db.getBookmarksDao()
 						assertEquals(6, bookmarks.count(0))
 						assertEquals(0, bookmarks.count(1))
+						val ratings = db.getChapterRatingsDao()
+						assertEquals(6, ratings.countRated(0))
+						assertEquals(0, ratings.countRated(1))
 						for (id in 1L..6L) {
+							assertEquals(id.toInt().coerceAtMost(5), ratings.find(id, 0, "LOCAL", "/rated")?.rating)
+							assertEquals("Legacy chapter note $id", db.getReadingNotesDao().find(id, "LOCAL", "/rated", 0)?.text)
 							assertEquals(org.koitharu.kotatsu.bookmarks.data.BookmarkEntity(
 								id, 88, 42, 7, 321, "image", 10, .5f, "🌿 نص & <$id>", space = 0,
 							), bookmarks.findAll(id, 0).single())
@@ -280,6 +379,7 @@ class MangaDatabaseTest {
 				for (table in listOf("feed_counters", "feed_quarantine", "feed_deletions", "track_logs", "tracks")) {
 					sql.execSQL("DROP TABLE $table")
 				}
+				sql.execSQL("DROP TABLE chapter_ratings")
 				sql.execSQL("""CREATE TABLE tracks(manga_id INTEGER NOT NULL PRIMARY KEY, last_chapter_id INTEGER NOT NULL,
 					chapters_new INTEGER NOT NULL, last_check_time INTEGER NOT NULL, last_chapter_date INTEGER NOT NULL,
 					last_result INTEGER NOT NULL, last_error TEXT, FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
@@ -289,6 +389,7 @@ class MangaDatabaseTest {
 				sql.execSQL("CREATE INDEX index_track_logs_manga_id ON track_logs(manga_id)")
 				sql.execSQL("""INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
 					VALUES (1,'Fixture','/fixture','/fixture',0,0,'','FIXTURE')""")
+				sql.execSQL("INSERT INTO chapter_personal VALUES (1, 'FIXTURE', '/chapter/41', 4, 'Legacy note')")
 				sql.execSQL("""INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space)
 					VALUES (1,2,3,41,5,0,0,0,6,0)""")
 				sql.execSQL("INSERT INTO tracks VALUES(1,41,37,3,2,1,NULL)")
@@ -335,6 +436,9 @@ class MangaDatabaseTest {
 					assertEquals(listOf(true, false), rows.map { it.isUnread })
 					assertTrue(rows.all { it.space == -1 && it.chapters == "same" && it.chapterIds == "41" && it.createdAt == 1L })
 					assertEquals(41L, db.getHistoryDao().find(1, 0)?.chapterId)
+					assertEquals(4, db.getChapterRatingsDao().find(1, 0, "FIXTURE", "/chapter/41")?.rating)
+					assertEquals(null, db.getChapterRatingsDao().find(1, 1, "FIXTURE", "/chapter/41"))
+					assertEquals("Legacy note", db.getReadingNotesDao().find(1, "FIXTURE", "/chapter/41", 0)?.text)
 					db.openHelper.writableDatabase.query("SELECT count FROM feed_counters WHERE space=-1").use {
 						check(it.moveToFirst()); assertEquals(37, it.getInt(0))
 					}
@@ -573,11 +677,16 @@ class MangaDatabaseTest {
 			sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
 				VALUES (1,10,8,1,55,'image',1,0.4,'public label',0)""")
 			sql.execSQL("INSERT INTO reading_notes VALUES (1,'','',0,'Public note',1,2)")
+			sql.execSQL("""INSERT INTO chapters(manga_id,chapter_id,name,number,volume,url,upload_date,source,`index`)
+				VALUES (1,8,'Public chapter',1,0,'/public',1,'x',0)""")
+			sql.execSQL("INSERT INTO chapter_ratings VALUES (1,0,'x','/public',3,4)")
 			if (mixed) {
 				sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
 					VALUES (1,10,8,1,90,'image',1,0.4,'SyntheticSecret',1)""")
 				sql.execSQL("INSERT INTO bookmark_deletions VALUES (1,20,1,50)")
 				sql.execSQL("INSERT INTO reading_notes VALUES (1,'','',1,'SyntheticPrivateNote',1,3)")
+				sql.execSQL("INSERT INTO chapter_ratings VALUES (1,1,'x','/public',5,7)")
+				sql.execSQL("INSERT INTO chapter_ratings VALUES (1,1,'x','/SyntheticPrivateRating',5,6)")
 				sql.execSQL("INSERT INTO favourite_categories VALUES (3,1,0,'SyntheticVault','A',0,0,0,0,1)")
 				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (2,'SyntheticHidden','v','v',0,0,'','x')")
 				sql.execSQL("INSERT INTO private_favourites VALUES (2,3,1,0,1,0)")
@@ -600,6 +709,8 @@ class MangaDatabaseTest {
 				assertEquals("public label", installed.getBookmarksDao().findAll(1, 0).single().note)
 				assertEquals("Public note", installed.getReadingNotesDao().find(1, "", "", 0)?.text)
 				assertEquals(0, installed.getReadingNotesDao().count(1))
+				assertEquals(3, installed.getChapterRatingsDao().find(1, 0, "x", "/public")?.rating)
+				assertEquals(0, installed.getChapterRatingsDao().countRated(1))
 				assertEquals(0, installed.getBookmarksDao().count(1))
 				assertEquals(null, installed.getBookmarksDao().deletedAt(1, 20, 1))
 				assertEquals(null, installed.getMangaDao().find(2))

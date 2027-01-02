@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.scrobbling.mangaupdates.data
 
+import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
+
 import androidx.room.withTransaction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
@@ -229,23 +231,23 @@ class MangaUpdatesRepository internal constructor(
 		save(entity.mangaId, state, rating(entity.targetId, ticket), ticket)
 	}
 
-	override suspend fun updateRate(rateId: Int, mangaId: Long, rating: Float, status: String?, comment: String?, setStartDate: Boolean) {
+	override suspend fun updateRate(rateId: Int, mangaId: Long, rating: Float?, status: String?, comment: String?, setStartDate: Boolean) {
 		val context = captureEdit(mangaId)
 		require(association(context).id == rateId)
 		updateRate(context, rating, status)
 	}
 
-	suspend fun updateRate(context: MangaUpdatesEditContext, rating: Float, status: String?) = operations.withLock {
+	suspend fun updateRate(context: MangaUpdatesEditContext, rating: Float?, status: String?) = operations.withLock {
 		val ticket = context.ticket
 		val mangaId = context.mangaId
 		val entity = association(context)
+		if (rating != null) db.requireTrackerScoreWrite(detailsService.id, mangaId, entity.id)
 		val changedStatus = status?.takeIf { it != entity.status }
-		val newRating = mangaUpdatesRatingValue(rating)
-		val changeRating = abs(rating - entity.rating) > 0.00001f
+		val changeRating = rating != null && abs(rating - entity.rating) > 0.00001f
 		val state = updateRemote(mangaId, entity.targetId, ticket) { old ->
 			if (changedStatus == null || changedStatus == old.type) old else defaultList(changedStatus, ticket).let { old.copy(listId = it.id, type = it.type) }
 		}
-		if (changeRating) writeRating(mangaId, entity.targetId, newRating, ticket)
+		if (changeRating && rating != null) writeRating(mangaId, entity.targetId, mangaUpdatesRatingValue(rating), ticket)
 		// Comments and start dates are absent from this provider contract; never invent them.
 		save(mangaId, state, rating(entity.targetId, ticket), ticket)
 		Unit
@@ -377,6 +379,7 @@ class MangaUpdatesRepository internal constructor(
 			eligible(mangaId, ticket)
 			if (abs(rating(id, ticket) - value / 10f) < 0.00001f) return
 			ensureAssociation(mangaId, id, ticket)
+			db.requireTrackerScoreWrite(detailsService.id, mangaId, 0)
 			if (value == 0) api.request("DELETE", "series/$id/rating", ticket = ticket)
 			else api.request("PUT", "series/$id/rating", buildJsonObject { put("rating", value) }, ticket)
 			if (abs(rating(id, ticket) - value / 10f) >= 0.00001f) throw IOException("MangaUpdates rating was not confirmed")
@@ -411,8 +414,8 @@ class MangaUpdatesRepository internal constructor(
 		if (!replace && association(mangaId, ticket).targetId != state.seriesId) throw CancellationException("MangaUpdates association changed")
 		// No provider rate id exists. The existing compound key includes service and local manga id.
 		val entity = ScrobblingEntity(detailsService.id, 0, mangaId, state.seriesId, state.type, state.chapter, null, rating)
-		if (replace) db.getScrobblingDao().delete(detailsService.id, mangaId)
-		db.getScrobblingDao().upsert(entity)
+		if (replace && previousTarget != state.seriesId) db.getScrobblingDao().delete(detailsService.id, mangaId)
+		db.getScrobblingDao().saveProviderResponse(entity)
 		eligible(mangaId, ticket)
 		entity
 	}

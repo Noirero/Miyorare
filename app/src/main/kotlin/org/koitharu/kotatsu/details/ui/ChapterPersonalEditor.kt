@@ -35,11 +35,12 @@ internal fun ChapterPersonalEditor(
 	saving: Boolean,
 	privateSpace: Boolean,
 	notesAllowed: Boolean,
+	ratingsAllowed: Boolean,
 	onDismiss: () -> Unit,
 	onSave: (Int?, String?) -> Unit,
 ) {
 	val key = item.personalKey
-	var rating by rememberSaveable(key.source, key.url) { mutableStateOf(item.personalMetadata.rating) }
+	var rating by remember(key, privateSpace) { mutableStateOf(item.personalMetadata.rating) }
 	var note by if (privateSpace) {
 		remember(key) { mutableStateOf(item.personalMetadata.note.orEmpty()) }
 	} else {
@@ -47,26 +48,28 @@ internal fun ChapterPersonalEditor(
 	}
 	AlertDialog(
 		onDismissRequest = { if (!saving) onDismiss() },
-		title = { Text(stringResource(R.string.chapter_personal_edit)) },
+		title = { Text(stringResource(if (ratingsAllowed) R.string.chapter_personal_edit else R.string.chapter_personal_note)) },
 		text = {
 			Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
 				Text(item.getTitle(LocalContext.current.resources), style = MaterialTheme.typography.bodyMedium)
-				Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-					for (star in 1..5) {
-						IconButton(onClick = { rating = star }, enabled = !saving, modifier = Modifier.weight(1f)) {
-							Icon(
-								painter = painterResource(R.drawable.ic_star_rate),
-								contentDescription = stringResource(R.string.chapter_personal_stars, star),
-								tint = if (star <= (rating ?: 0)) MaterialTheme.colorScheme.primary
-									else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
-								modifier = Modifier.size(24.dp),
-							)
+				if (ratingsAllowed) {
+					Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+						for (star in 1..5) {
+							IconButton(onClick = { rating = star }, enabled = !saving, modifier = Modifier.weight(1f)) {
+								Icon(
+									painter = painterResource(R.drawable.ic_star_rate),
+									contentDescription = stringResource(R.string.chapter_personal_stars, star),
+									tint = if (star <= (rating ?: 0)) MaterialTheme.colorScheme.primary
+										else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+									modifier = Modifier.size(24.dp),
+								)
+							}
 						}
 					}
-				}
-				Text(if (rating == null) stringResource(R.string.chapter_personal_unrated) else stringResource(R.string.chapter_personal_rating_value, rating!!))
-				TextButton(onClick = { rating = null }, enabled = !saving && rating != null) {
-					Text(stringResource(R.string.chapter_personal_clear_rating))
+					Text(if (rating == null) stringResource(R.string.chapter_personal_unrated) else stringResource(R.string.chapter_personal_rating_value, rating!!))
+					TextButton(onClick = { rating = null }, enabled = !saving && rating != null) {
+						Text(stringResource(R.string.chapter_personal_clear_rating))
+					}
 				}
 				if (notesAllowed) {
 					OutlinedTextField(

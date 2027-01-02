@@ -265,6 +265,7 @@ class ReaderActivity :
                                 saving = personalSaving,
                                 privateSpace = viewModel.bookmarkAccess.space == FavouriteSpace.PRIVATE,
                                 notesAllowed = viewModel.chapterNotesAllowed,
+                                ratingsAllowed = item.ratingsAllowed && viewModel.chapterRatingsAllowed,
                                 onDismiss = viewModel::dismissChapterPersonalEditor,
                                 onSave = viewModel::saveChapterPersonal,
                             )

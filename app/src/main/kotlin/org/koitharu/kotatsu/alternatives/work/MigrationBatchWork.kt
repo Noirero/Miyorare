@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.alternatives.work
 import androidx.work.Data
 import androidx.work.WorkInfo
 import org.koitharu.kotatsu.alternatives.domain.*
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 
 /** WorkManager is the durable authority for requests, outcomes, cancellation and queue ownership. */
 internal object MigrationBatchWork {
@@ -16,6 +17,8 @@ internal object MigrationBatchWork {
 	private const val MODE = "migration_mode:"
 	private const val CONFIG = "migration_config:"
 	private const val TERMINAL = "migration_terminal:"
+	private const val ORIGIN = "request_origin_v1"
+	private const val NORMAL_LIBRARY = "normal_library"
 
 	fun tags(request: MigrationBatchRequest, generation: Long, batch: String): List<String> =
 		tags(
@@ -52,20 +55,27 @@ internal object MigrationBatchWork {
 
 	fun isTerminal(info: WorkInfo): Boolean = info.tags.any { it.startsWith(TERMINAL) }
 
-	fun input(request: MigrationBatchRequest): Data = Data.Builder()
-		.putLong("request_id", request.mangaId)
-		.putString("request_source", request.source)
-		.putString("request_action", request.action.name)
-		.putString("request_scope", request.searchScope.name)
-		.putString("request_mode", request.discoveryMode.name)
-		.putStringArray("request_sources", request.selectedSourceNames.toTypedArray())
-		.putString("request_strategy", request.sourceStrategy.name)
-		.putString("request_extra_search", request.extraSearchParams)
-		.putString("request_config", request.configKey)
-		.putString("request_target_source", request.selection?.source)
-		.putLong("request_target_id", request.selection?.id ?: 0L)
-		.putString("request_fingerprint", request.selection?.fingerprint)
-		.build()
+	fun input(request: MigrationBatchRequest, origin: BookmarkAccess): Data {
+		require(origin === BookmarkAccess.normal)
+		return Data.Builder()
+			.putString(ORIGIN, NORMAL_LIBRARY)
+			.putLong("request_id", request.mangaId)
+			.putString("request_source", request.source)
+			.putString("request_action", request.action.name)
+			.putString("request_scope", request.searchScope.name)
+			.putString("request_mode", request.discoveryMode.name)
+			.putStringArray("request_sources", request.selectedSourceNames.toTypedArray())
+			.putString("request_strategy", request.sourceStrategy.name)
+			.putString("request_extra_search", request.extraSearchParams)
+			.putString("request_config", request.configKey)
+			.putString("request_target_source", request.selection?.source)
+			.putLong("request_target_id", request.selection?.id ?: 0L)
+			.putString("request_fingerprint", request.selection?.fingerprint)
+			.build()
+	}
+
+	fun readOrigin(data: Data): BookmarkAccess? =
+		BookmarkAccess.normal.takeIf { data.getString(ORIGIN) == NORMAL_LIBRARY }
 
 	fun request(data: Data): MigrationBatchRequest {
 		val selectedSources = data.getStringArray("request_sources")?.toList().orEmpty()
