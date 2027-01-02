@@ -317,14 +317,10 @@ class LocalBackupRepository @Inject constructor(
 			output.putNextEntry(ZipEntry(NORMAL_NOTES_ENTRY))
 			output.writeJsonArrayPayload(database.getReadingNotesDao().normalSnapshot().asFlow().map(::ReadingNoteBackup), serializer())
 			output.closeEntry()
-			val (ratings, omitted) = database.withTransaction {
-				val dao = database.getChapterRatingsDao()
-				val exported = dao.normalBackup()
-				exported to (dao.countRated(FavouriteSpace.NORMAL.dbValue) - exported.count { it.row.rating != null })
-			}
-			onNormalRatingsSkipped(omitted)
 			output.putNextEntry(ZipEntry(NORMAL_RATINGS_ENTRY))
-			output.writeJsonArrayPayload(ratings.asFlow().map(::ChapterRatingBackup), serializer())
+			output.writeJsonArrayPayload(
+				dumpChapterRatings(FavouriteSpace.NORMAL, onSkipped = onNormalRatingsSkipped), serializer(),
+			)
 			output.closeEntry()
 		}
 		if (privateNotesAccess != null) {
@@ -335,11 +331,9 @@ class LocalBackupRepository @Inject constructor(
 			output.writeJsonArrayPayload(notes.asFlow().onEach { privateNotesAccess.requirePrivateNoteExport() }.map(::ReadingNoteBackup), serializer())
 			privateNotesAccess.requirePrivateNoteExport()
 			output.closeEntry()
-			val ratings = database.getChapterRatingsDao().privateBackup()
-			privateNotesAccess.requirePrivateNoteExport()
 			output.putNextEntry(ZipEntry(PRIVATE_RATINGS_ENTRY))
 			output.writeJsonArrayPayload(
-				ratings.asFlow().onEach { privateNotesAccess.requirePrivateNoteExport() }.map(::ChapterRatingBackup),
+				dumpChapterRatings(FavouriteSpace.PRIVATE, checkAccess = { privateNotesAccess.requirePrivateNoteExport() }),
 				serializer(),
 			)
 			privateNotesAccess.requirePrivateNoteExport()
@@ -1406,6 +1400,33 @@ class LocalBackupRepository @Inject constructor(
 			for (row in page) emit(row)
 			afterMangaId = page.last().manga.id
 		}
+	}
+
+	private fun dumpChapterRatings(
+		space: FavouriteSpace,
+		checkAccess: () -> Unit = {},
+		onSkipped: (Int) -> Unit = {},
+	): Flow<ChapterRatingBackup> = flow {
+		val dao = database.getChapterRatingsDao()
+		var mangaId = Long.MIN_VALUE
+		var source = ""
+		var url = ""
+		var skipped = 0
+		while (currentCoroutineContext().isActive) {
+			checkAccess()
+			val page = dao.backupPage(space.dbValue, mangaId, source, url, BACKUP_DB_BATCH_SIZE)
+			if (page.isEmpty()) break
+			for (record in page) {
+				checkAccess()
+				if (record.exportable) emit(ChapterRatingBackup(record))
+				else if (record.row.rating != null) skipped++
+			}
+			val last = page.last().row
+			mangaId = last.mangaId
+			source = last.source
+			url = last.url
+		}
+		onSkipped(skipped)
 	}
 
 	private suspend fun ZipOutputStream.writeFeed() {

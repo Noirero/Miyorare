@@ -29,12 +29,19 @@ abstract class ChapterRatingsDao {
 	internal abstract suspend fun countRated(space: Int): Int
 
 	@Query("""
-		SELECT r.*, item.source AS manga_source, item.url AS manga_url
+		SELECT r.*, item.source AS manga_source, item.url AS manga_url,
+			(:space = 1 OR $NORMAL_RATING_EXPORT_OWNER) AS exportable
 		FROM chapter_ratings r JOIN manga item ON item.manga_id = r.manga_id
-		WHERE r.space = 0 AND $NORMAL_RATING_EXPORT_OWNER
+		WHERE r.space = :space AND r.manga_id >= :afterMangaId AND (
+			r.manga_id > :afterMangaId OR r.source > :afterSource OR
+			(r.source = :afterSource AND r.url > :afterUrl)
+		)
 		ORDER BY r.manga_id, r.source, r.url
+		LIMIT :limit
 	""")
-	internal abstract suspend fun normalBackup(): List<ChapterRatingBackupRow>
+	internal abstract suspend fun backupPage(
+		space: Int, afterMangaId: Long, afterSource: String, afterUrl: String, limit: Int,
+	): List<ChapterRatingBackupRow>
 
 	@Query("""
 		SELECT EXISTS (
@@ -44,14 +51,6 @@ abstract class ChapterRatingsDao {
 		)
 	""")
 	internal abstract suspend fun hasNormalChapter(mangaId: Long, source: String, url: String, restoredParent: Boolean): Boolean
-
-	@Query("""
-		SELECT r.*, item.source AS manga_source, item.url AS manga_url
-		FROM chapter_ratings r JOIN manga item ON item.manga_id = r.manga_id
-		WHERE r.space = 1
-		ORDER BY r.manga_id, r.source, r.url
-	""")
-	internal abstract suspend fun privateBackup(): List<ChapterRatingBackupRow>
 
 	@Insert(onConflict = OnConflictStrategy.IGNORE)
 	abstract suspend fun insertIfAbsent(rating: ChapterRatingEntity): Long

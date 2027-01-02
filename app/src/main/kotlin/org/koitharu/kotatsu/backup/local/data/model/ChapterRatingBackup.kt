@@ -34,4 +34,5 @@ internal data class ChapterRatingBackupRow(
 	@Embedded val row: ChapterRatingEntity,
 	@ColumnInfo(name = "manga_source") val mangaSource: String,
 	@ColumnInfo(name = "manga_url") val mangaUrl: String,
+	val exportable: Boolean,
 )
