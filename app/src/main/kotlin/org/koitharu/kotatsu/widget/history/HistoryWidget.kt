@@ -9,8 +9,9 @@ import android.net.Uri
 import android.widget.RemoteViews
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.entity.toManga
+import org.koitharu.kotatsu.core.db.entity.toMangaTags
 import org.koitharu.kotatsu.core.nav.AppRouter
-import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.history.data.toMangaHistory
 import org.koitharu.kotatsu.widget.common.WidgetIntents
 import org.koitharu.kotatsu.widget.common.nudgeWidgets
 import org.koitharu.kotatsu.widget.common.WidgetTheme
@@ -62,17 +63,16 @@ class HistoryWidget : AppWidgetProvider() {
 	private fun openItem(context: Context, mangaId: Long, play: Boolean) {
 		if (mangaId == 0L) return
 		runAsync(context, TAG) { appContext ->
-			val entryPoint = appContext.widgetEntryPoint()
-			// A cached click must still refer to a live Normal visit.
-			if (entryPoint.database.getHistoryDao().find(mangaId, FavouriteSpace.NORMAL.dbValue) == null ||
-				entryPoint.database.getPrivateFavouritesDao().isPrivateOnly(mangaId)) {
+			// Check visibility and read the position in the same snapshot, even for cached clicks.
+			val visit = appContext.widgetEntryPoint().database.getHistoryDao().findPublicNormalVisit(mangaId)
+			if (visit == null) {
 				nudgeAll(appContext)
 				ContinueReadingWidget.nudgeAll(appContext)
 				return@runAsync
 			}
 
 			val manga = runCatching {
-				entryPoint.database.getMangaDao().find(mangaId)?.toManga()
+				visit.manga.toManga(visit.tags.toMangaTags(), null)
 			}.getOrNull()
 			val target = when {
 				manga == null -> AppRouter.detailsIntent(appContext, mangaId)
@@ -81,7 +81,7 @@ class HistoryWidget : AppWidgetProvider() {
 				play -> WidgetIntents.readerIntent(
 					context = appContext,
 					manga = manga,
-					history = entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL) ?: return@runAsync,
+					history = visit.history.toMangaHistory(),
 				)
 
 				else -> AppRouter.detailsIntent(appContext, manga)

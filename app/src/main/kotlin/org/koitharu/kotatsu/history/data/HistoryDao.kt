@@ -32,6 +32,10 @@ import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress.Companion.PROGRESS_COMPLETED
 import org.koitharu.kotatsu.list.domain.toOrderBy
 
+private const val PUBLIC_NORMAL_VISIT = """deleted_at = 0 AND space = 0
+	AND (NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = history.manga_id AND p.deleted_at = 0)
+		OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))"""
+
 @Dao
 abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 
@@ -49,18 +53,22 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	// Moving a title to Private-only keeps its Normal visit but removes it from the launcher.
 	@Transaction
 	@Query(
-		"""SELECT * FROM history WHERE deleted_at = 0 AND space = 0
-			AND (NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = history.manga_id AND p.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))
+		"""SELECT * FROM history WHERE $PUBLIC_NORMAL_VISIT
 			ORDER BY updated_at DESC, manga_id DESC LIMIT :limit OFFSET :offset""",
 	)
 	abstract suspend fun findPublicNormal(offset: Int, limit: Int): List<HistoryWithManga>
 
+	@Transaction
+	@Query("SELECT * FROM history WHERE manga_id = :id AND $PUBLIC_NORMAL_VISIT")
+	abstract suspend fun findPublicNormalVisit(id: Long): HistoryWithManga?
+
 	// The chapter cache has no space. A Private visit alone cannot supply a public unread count.
 	@Query(
-		"""SELECT p.manga_id FROM history p WHERE p.manga_id IN (:ids) AND p.space != 0
-			AND NOT EXISTS(SELECT 1 FROM history n WHERE n.manga_id = p.manga_id AND n.space = 0 AND n.deleted_at = 0)
-			AND NOT EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = p.manga_id AND f.deleted_at = 0)""",
+		"""SELECT m.manga_id FROM manga m WHERE m.manga_id IN (:ids)
+			AND (EXISTS(SELECT 1 FROM history p WHERE p.manga_id = m.manga_id AND p.space != 0)
+				OR EXISTS(SELECT 1 FROM private_chapter_cache c WHERE c.manga_id = m.manga_id))
+			AND NOT EXISTS(SELECT 1 FROM history n WHERE n.manga_id = m.manga_id AND n.space = 0 AND n.deleted_at = 0)
+			AND NOT EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = m.manga_id AND f.deleted_at = 0)""",
 	)
 	abstract suspend fun privateReadingOnlyIds(ids: Collection<Long>): List<Long>
 

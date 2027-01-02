@@ -692,8 +692,13 @@ class PrivateHistoryIsolationRuntimeTest {
 		assertEquals(0, dao.findAllForSync().single { it.mangaId == manga.id }.space)
 		assertNotNull(dao.find(manga.id, 0))
 		assertEquals(manga.id, history.getPublicNormalList(0, 1).single().id)
+		val cursor = checkNotNull(dao.find(manga.id, 0))
+		dao.insert(cursor.copy(space = 1, page = 45))
+		dao.update(cursor.copy(page = 12))
+		assertEquals(cursor.copy(page = 12), dao.findPublicNormalVisit(manga.id)?.history)
 		favouritesRepository.removeFromFavourites(setOf(manga.id), FavouriteSpace.NORMAL)
 		assertTrue(history.getPublicNormalList(0, 1).isEmpty())
+		assertNull(dao.findPublicNormalVisit(manga.id))
 		assertEquals(manga.id, history.getLastOrNull(FavouriteSpace.NORMAL)?.id)
 
 		favouritesRepository.updateCategoryMemberships(
