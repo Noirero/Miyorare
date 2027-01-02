@@ -1370,15 +1370,10 @@ class LocalBackupRepository @Inject constructor(
 				val ids = items.map { it.manga.id }
 				val chaptersByManga = chaptersDao.findAll(ids).groupBy { it.mangaId }
 				val personalByManga = database.getChapterPersonalDao().findForNormalBackup(ids).groupBy { it.mangaId }
-				val notesByManga = database.getReadingNotesDao().normalChapterNotes(ids).groupBy { it.mangaId }
 				items.map { item ->
 					val chapters = chaptersByManga[item.manga.id].orEmpty()
-					val notes = notesByManga[item.manga.id].orEmpty().associateBy { it.source to it.url }
 					val annotations = personalByManga[item.manga.id].orEmpty().mapNotNull { row ->
-						val scoped = notes[row.source to row.url]
-						val text = if (scoped == null) row.note else scoped.text
-						if (row.rating == null && text == null) null
-						else ChapterPersonalBackup(row.source, row.url, row.rating, text)
+						row.rating?.let { ChapterPersonalBackup(row.source, row.url, rating = it) }
 					}
 					MangaWithChaptersBackup(MangaBackup(item), chapters.map(::ChapterBackup), annotations)
 				}

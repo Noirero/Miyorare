@@ -3544,10 +3544,19 @@ class LocalBackupIdentityTest {
 		val file = File.createTempFile("chapter_personal_", ".zip", context.cacheDir)
 		try {
 			ZipOutputStream(file.outputStream()).use { repository.createBackup(it, null) }
+			ZipInputStream(file.inputStream()).use { input ->
+				while (true) {
+					val entry = input.nextEntry ?: break
+					if (entry.name == BackupSection.CHAPTERS.entryName) {
+						assertFalse(input.readBytes().decodeToString().contains(checkNotNull(annotation.note)))
+					}
+				}
+			}
 			database.clearAllTables()
 			val result = ZipInputStream(file.inputStream()).use { repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null) }
 			assertTrue(result.failures.toString(), result.isAllSuccess)
-			assertEquals(annotation, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertEquals(annotation.copy(note = null), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertEquals(annotation.note, database.getReadingNotesDao().find(owner.id, annotation.source, annotation.url, 0)?.text)
 			val old = java.io.ByteArrayOutputStream()
 			ZipOutputStream(old).use {
 				it.putNextEntry(java.util.zip.ZipEntry("chapters"))
@@ -3555,7 +3564,8 @@ class LocalBackupIdentityTest {
 				it.closeEntry()
 			}
 			ZipInputStream(old.toByteArray().inputStream()).use { repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null) }
-			assertEquals(annotation, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertEquals(annotation.copy(note = null), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertEquals(annotation.note, database.getReadingNotesDao().find(owner.id, annotation.source, annotation.url, 0)?.text)
 		} finally { file.delete() }
 	}
 
