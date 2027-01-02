@@ -183,7 +183,6 @@ private fun ColorSchemeCard(
 			text = stringResource(scheme.titleResId),
 			style = MaterialTheme.typography.labelSmall,
 			fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-			maxLines = 1,
 			color = if (enabled) MaterialTheme.colorScheme.onSurface
 			else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
 		)

@@ -1,8 +1,12 @@
 package org.koitharu.kotatsu.settings.appearance
 
-import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import android.content.Context
 import android.content.res.Configuration
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,18 +32,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -53,11 +62,18 @@ import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
+import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
+import org.koitharu.kotatsu.core.ui.readSurfaceStyles
+import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
+import org.koitharu.kotatsu.core.util.ext.isPowerSaveMode
 import org.koitharu.kotatsu.parsers.util.toTitleCase
 import org.koitharu.kotatsu.settings.compose.LocalSettingsHighlightScroll
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
+import org.koitharu.kotatsu.settings.compose.groupItemShape
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.settings.compose.rememberIntPref
 import org.koitharu.kotatsu.settings.compose.rememberStringPref
@@ -73,17 +89,37 @@ internal fun AppearanceDirectory(
     settings: AppSettings,
     fonts: FontPackRepository,
     icons: IconPackRepository,
+    expandTheme: Boolean,
+    target: Int,
     openStyles: () -> Unit,
+    themePanel: @Composable (Int) -> Unit,
     open: (AppearanceTopic, Int) -> Unit,
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var query by rememberSaveable { mutableStateOf("") }
+    var expanded by rememberSaveable { mutableStateOf(expandTheme) }
+    var themeTarget by rememberSaveable { mutableStateOf(target) }
+    val styles = remember(context) { if (context.isPrivateFavouritesHost()) null else context.readSurfaceStyles() }
     val normalModern = org.koitharu.kotatsu.settings.compose.normalNavLayoutsAvailable()
-    val index = remember(context, LocalConfiguration.current, normalModern) {
-        appearanceIndex(listOf(context::getString, context.lookup("id"), context.lookup("en")), normalModern)
+    val languages = remember(context, LocalConfiguration.current) {
+        listOf<(Int) -> String>(context::getString, context.lookup("id"), context.lookup("en"))
     }
+    val index = remember(languages, normalModern) { appearanceIndex(languages, normalModern) }
     val results = remember(index, query) { index.matching(query) }
+    val showStyles = query.isBlank() || languages.matchesTitle(R.string.surface_style_title, query)
+    val modern = LocalMiyorareVisualPalette.current.isModern
+    val showTheme = languages.matchesTitle(AppearanceTopic.THEME.title, query)
+    fun select(topic: AppearanceTopic, control: Int) {
+        focus.clearFocus()
+        if (topic == AppearanceTopic.THEME) {
+            themeTarget = control
+            expanded = query.isNotBlank() || !expanded
+            query = ""
+        } else {
+            open(topic, control)
+        }
+    }
     SettingsScaffold {
         item {
             TextField(
@@ -110,20 +146,21 @@ internal fun AppearanceDirectory(
             )
         }
         item { Spacer(Modifier.height(12.dp)) }
-        if (!context.isPrivateFavouritesHost() &&
-            (query.isBlank() || context.getString(R.string.surface_style_title).contains(query.trim(), true))) {
+        if (styles != null && showStyles) {
             item {
-                androidx.compose.material3.Surface(
-                    onClick = openStyles, shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(stringResource(R.string.surface_style_title), style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(R.string.surface_style_detail), style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
+                DirectoryRow(
+                    title = stringResource(R.string.surface_style_title),
+                    summary = stringResource(if (modern) styles.main.style.label else R.string.appearance_surface_modern_only),
+                    icon = R.drawable.ic_stacks,
+                    shape = groupItemShape(0, 1, modern),
+                    wrapSummary = true,
+                    onOpen = {
+                        focus.clearFocus()
+                        openStyles()
+                    },
+                )
             }
+            item { Spacer(Modifier.height(if (modern) MiyorareVisualTokens.SPACING_S_DP.dp else 2.dp)) }
         }
         item {
             when {
@@ -132,38 +169,42 @@ internal fun AppearanceDirectory(
                         SettingsGroup {
                             for (topic in group) {
                                 item { pos ->
-                                    DirectoryRow(
-                                        title = stringResource(topic.title),
-                                        summary = topicSummary(topic, settings, fonts, icons),
-                                        topic = topic,
-                                        shape = pos.shape,
-                                        onOpen = {
-                                            focus.clearFocus()
-                                            open(topic, 0)
-                                        },
-                                    )
+                                    val summary = topicSummary(topic, settings, fonts, icons)
+                                    if (topic == AppearanceTopic.THEME) {
+                                        ThemeDisclosure(
+                                            summary, pos.shape, expanded, styles?.minimalNavigationMotion == true,
+                                            onToggle = { select(topic, 0) },
+                                        ) { themePanel(themeTarget) }
+                                    } else {
+                                        DirectoryRow(stringResource(topic.title), summary, topic.icon, pos.shape) {
+                                            select(topic, 0)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                results.isEmpty() -> Text(
+                results.isEmpty() && (styles == null || !showStyles) && !showTheme -> Text(
                     stringResource(R.string.appearance_topic_empty),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(16.dp),
                 )
                 else -> SettingsGroup {
+                    if (showTheme) item { pos ->
+                        val topic = AppearanceTopic.THEME
+                        DirectoryRow(stringResource(topic.title), topicSummary(topic, settings, fonts, icons), topic.icon, pos.shape) {
+                            select(topic, 0)
+                        }
+                    }
                     for (result in results) {
                         item { pos ->
                             DirectoryRow(
                                 title = stringResource(result.control),
                                 summary = stringResource(result.topic.title),
-                                topic = result.topic,
+                                icon = result.topic.icon,
                                 shape = pos.shape,
-                                onOpen = {
-                                    focus.clearFocus()
-                                    open(result.topic, result.control)
-                                },
+                                onOpen = { select(result.topic, result.control) },
                             )
                         }
                     }
@@ -181,15 +222,55 @@ private fun Context.lookup(tag: String): (Int) -> String {
 }
 
 @Composable
-private fun DirectoryRow(title: String, summary: String, topic: AppearanceTopic, shape: Shape, onOpen: () -> Unit) {
+internal fun ThemeDisclosure(
+    summary: String,
+    shape: Shape,
+    expanded: Boolean,
+    reduceMotion: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val duration = if (reduceMotion || !context.isAnimationsEnabled || context.isPowerSaveMode()) 0 else 160
+    val angle by animateFloatAsState(if (expanded) 90f else 0f, tween(duration), label = "themeChevron")
+    val topic = AppearanceTopic.THEME
+    DirectoryRow(
+        stringResource(topic.title), summary, topic.icon, shape,
+        angle = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -angle else angle,
+        state = stringResource(if (expanded) R.string.explore_expanded else R.string.explore_collapsed),
+        onOpen = onToggle,
+    )
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(tween(duration), expandFrom = Alignment.Top),
+        exit = shrinkVertically(tween(duration), shrinkTowards = Alignment.Top),
+    ) {
+        val gap = if (LocalMiyorareVisualPalette.current.isModern) MiyorareVisualTokens.SPACING_S_DP.dp else 2.dp
+        Column(Modifier.padding(top = gap)) { content() }
+    }
+}
+
+@Composable
+private fun DirectoryRow(
+    title: String,
+    summary: String,
+    icon: Int,
+    shape: Shape,
+    angle: Float = 0f,
+    state: String? = null,
+    wrapSummary: Boolean = state != null,
+    onOpen: () -> Unit,
+) {
     SettingsItem(
         title = title,
         subtitle = summary,
-        subtitleMaxLines = 1,
-        icon = topic.icon,
+        subtitleMaxLines = if (wrapSummary && LocalDensity.current.fontScale >= 1.3f) Int.MAX_VALUE else 1,
+        wrapLargeTitle = wrapSummary,
+        icon = icon,
+        clickStateDescription = state,
         shape = shape,
         onClick = onOpen,
-        trailing = { Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(24.dp)) },
+        trailing = { Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(24.dp).rotate(angle)) },
     )
 }
 

@@ -21,9 +21,12 @@ class SettingsSearchViewModel @Inject constructor(
 ) : BaseViewModel() {
 
 	private val query = MutableStateFlow<String?>(null)
-	private val normalModern = MutableStateFlow(false)
-	fun setNormalModern(value: Boolean) { normalModern.value = value }
-	private val allSettings = normalModern.map { searchHelper.inflatePreferences(it) }
+	private data class Host(val normalModern: Boolean, val privateHost: Boolean)
+	private val host = MutableStateFlow(Host(normalModern = false, privateHost = true))
+	fun setHost(normalModern: Boolean, privateHost: Boolean) {
+		host.value = Host(normalModern, privateHost)
+	}
+	private val allSettings = host.map { searchHelper.inflatePreferences(it.normalModern, it.privateHost) }
 
 	val content = kotlinx.coroutines.flow.combine(query, allSettings) { q, settings ->
 		if (q == null) {
