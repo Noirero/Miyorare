@@ -1101,12 +1101,21 @@ class LocalBackupRepository @Inject constructor(
 						privateDao.upsert(
 							item.toEntity().copy(mangaId = item.manga.id, categoryId = categoryId),
 						)
+						if (item.personalMetadata.any { !it.note.isNullOrBlank() }) {
+							// The legacy wrapper proves membership, not the owner of the note text.
+							diagnostics.skippedPersonalData = true
+						}
 						if (item.personalMetadata.isNotEmpty() && (item.manga.id in normal || item.manga.id in unownedNotes)) {
 							diagnostics.skippedPersonalData = true
 							continue
 						}
+						val annotations = database.getChapterPersonalDao()
 						item.personalMetadata.forEach { annotation ->
-							database.getChapterPersonalDao().upsert(annotation.toEntity(item.manga.id))
+							if (annotation.rating != null) {
+								val rating = annotation.copy(note = null).toEntity(item.manga.id)
+								val current = annotations.find(rating.mangaId, rating.source, rating.url)
+								annotations.upsert(rating.copy(note = current?.note))
+							}
 						}
 					}
 					change.requireRestoreAccess()

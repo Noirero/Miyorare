@@ -3571,11 +3571,23 @@ class LocalBackupIdentityTest {
 		bytes.reset()
 		ZipOutputStream(bytes).use { repository.createBackup(it, null) }
 		database.clearAllTables()
+		val legacyReport = LocalBackupRepository.RestoreDiagnostics()
 		val result = ZipInputStream(bytes.toByteArray().inputStream()).use {
-			repository.restorePrivateBackup(it, zipGrant())
+			repository.restorePrivateBackup(it, zipGrant(), legacyReport)
 		}
 		assertTrue(result.failures.toString(), result.isAllSuccess)
-		assertEquals(annotation, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+		assertTrue(legacyReport.skippedPersonalData)
+		assertEquals(annotation.copy(note = null), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+		val existing = annotation.copy(rating = 3, note = "Keep existing chapter note")
+		database.getChapterPersonalDao().upsert(existing)
+		repeat(2) {
+			val replay = LocalBackupRepository.RestoreDiagnostics()
+			ZipInputStream(bytes.toByteArray().inputStream()).use {
+				assertTrue(repository.restorePrivateBackup(it, zipGrant(), replay).isAllSuccess)
+			}
+			assertTrue(replay.skippedPersonalData)
+			assertEquals(existing.copy(rating = 5), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+		}
 		val normal = database.getFavouriteCategoriesDao().insert(category("Normal annotations", 43))
 		database.getFavouritesDao().upsert(FavouriteEntity(owner.id, normal, 1, false, 1, 0))
 		val local = annotation.copy(note = "Keep local")
