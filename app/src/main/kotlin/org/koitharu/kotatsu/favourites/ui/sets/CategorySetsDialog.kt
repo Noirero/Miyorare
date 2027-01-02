@@ -29,12 +29,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
@@ -59,6 +62,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
 import org.koitharu.kotatsu.core.ui.MiyorareVisualPalette
+import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.observeEvent
@@ -82,7 +86,7 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 			setBackgroundColor(android.graphics.Color.TRANSPARENT)
 		}
 		composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-		composeView.setContent { MiyorareTheme { Content() } }
+		composeView.setContent { MiyorareTheme { ManageSetsSheet() } }
 		return composeView
 	}
 
@@ -104,8 +108,12 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 		viewModel.isLoading.observe(viewLifecycleOwner) { busy -> isCancelable = !busy }
 	}
 
-	@Composable private fun Content() {
+	@Composable internal fun ManageSetsSheet() {
 		val palette = LocalMiyorareVisualPalette.current
+		val colors = MaterialTheme.colorScheme
+		val createInk = remember(palette.primary, colors.onSurface, colors.surface) {
+			Color(readableActionText(palette.primary.toArgb(), colors.onSurface.toArgb(), colors.surface.toArgb()))
+		}
 		val sets by viewModel.sets.collectAsState()
 		val rows by viewModel.rows.collectAsState()
 		val busy by viewModel.isLoading.collectAsState()
@@ -167,8 +175,15 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 			Modifier
 				.fillMaxWidth()
 				.heightIn(max = maxHeight)
-				.then(if (finish == null) Modifier.categorySetsGlass(palette, sheetShape, emphasis = 0.38f, glowWidth = 2.dp)
-					else Modifier.clip(sheetShape).styledSurface(finish, 0.dp, androidx.compose.ui.platform.LocalView.current))
+				.clip(sheetShape)
+				.styledSurface(finish, 0.dp, hostView)
+				// Limit wallpaper bleed. A custom panel already supplies its own opaque base.
+				.background(if (finish == null) colors.surface.copy(alpha = 0.91f) else Color.Transparent)
+				.background(Brush.verticalGradient(listOf(
+					palette.primary.copy(alpha = 0.10f), palette.surfaceGradientMiddle.copy(alpha = 0.24f),
+					palette.surfaceGradientEnd.copy(alpha = 0.44f),
+				)))
+				.border(1.dp, palette.border.copy(alpha = 0.34f), sheetShape)
 				.imePadding()
 				.navigationBarsPadding()
 				.testTag("category-sets-sheet"),
@@ -197,7 +212,8 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 						enabled = enabled,
 						modifier = Modifier
 							.size(54.dp)
-							.categorySetsGlass(palette, CircleShape, emphasis = 0.26f, glowWidth = 3.dp)
+							.background(colors.surface.copy(alpha = 0.58f), CircleShape)
+							.border(1.dp, palette.border.copy(alpha = 0.32f), CircleShape)
 							.testTag("set-close"),
 					) {
 						Icon(
@@ -212,12 +228,12 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 					stringResource(R.string.category_set_manage_subtitle),
 					Modifier.padding(horizontal = 24.dp).padding(top = 6.dp, bottom = 18.dp),
 					style = MaterialTheme.typography.bodyLarge,
-					color = MaterialTheme.colorScheme.onSurfaceVariant,
+					color = colors.onSurface.copy(alpha = 0.82f),
 				)
 				if (busy || pending) {
 					LinearProgressIndicator(
 						Modifier.fillMaxWidth().padding(horizontal = 22.dp),
-						color = palette.resolvedPrimary(),
+						color = palette.primary,
 						trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
 					)
 				}
@@ -233,7 +249,6 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 						val down = stringResource(R.string.category_set_down)
 						var overflow by remember { mutableStateOf(false) }
 						val rowDragging = reorder.draggingId == set.setId
-						val rowShape = RoundedCornerShape(24.dp)
 						Box(
 							modifier = Modifier
 								.testTag("set-row:${set.setId}")
@@ -247,12 +262,7 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 										if (enabled && index < rows.lastIndex) add(CustomAccessibilityAction(down) { move(set.setId, 1) })
 									}
 								}
-								.categorySetsGlass(
-									palette = palette,
-									shape = rowShape,
-									emphasis = if (row.isActive) 0.88f else 0.18f,
-									glowWidth = if (row.isActive) 5.dp else 2.dp,
-								)
+								.categorySetCard(palette, colors, row.isActive, rowDragging),
 						) {
 							Row(
 								Modifier.fillMaxWidth().heightIn(min = 86.dp).padding(horizontal = 6.dp, vertical = 8.dp),
@@ -290,55 +300,14 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 										tint = MaterialTheme.colorScheme.onSurfaceVariant,
 									)
 								}
-								Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-									Text(
-										set.title,
-										maxLines = 1,
-										overflow = TextOverflow.Ellipsis,
-										style = MaterialTheme.typography.titleLarge,
-										color = MaterialTheme.colorScheme.onSurface,
-									)
-									Text(
-										when {
-											row.categoryCount == 0 -> stringResource(R.string.category_set_no_categories)
-											row.mangaCount > 0 && row.novelCount > 0 -> stringResource(
-												R.string.category_set_category_breakdown, row.mangaCount, row.novelCount,
-											)
-											else -> pluralStringResource(R.plurals.category_set_category_count, row.categoryCount, row.categoryCount)
-										},
-										style = MaterialTheme.typography.bodyMedium,
-										color = MaterialTheme.colorScheme.onSurfaceVariant,
-									)
-								}
-								if (row.isActive) {
-									Row(
-										Modifier
-											.padding(start = 8.dp)
-											.categorySetsGlass(palette, RoundedCornerShape(50), emphasis = 0.72f, glowWidth = 2.dp)
-											.padding(horizontal = 12.dp, vertical = 7.dp),
-										verticalAlignment = Alignment.CenterVertically,
-									) {
-										Icon(
-											painterResource(R.drawable.ic_check),
-											null,
-											Modifier.size(18.dp),
-											tint = palette.resolvedPrimary(),
-										)
-										Text(
-											stringResource(R.string.category_set_active),
-											Modifier.padding(start = 6.dp),
-											style = MaterialTheme.typography.labelLarge,
-											color = MaterialTheme.colorScheme.onSurface,
-										)
-									}
-								}
+								SetDetails(row, palette, Modifier.weight(1f).padding(4.dp))
 								Box {
 									IconButton(
 										onClick = { overflow = true },
 										enabled = enabled,
 										modifier = Modifier
 											.size(50.dp)
-											.categorySetsGlass(palette, CircleShape, emphasis = if (row.isActive) 0.68f else 0.20f, glowWidth = 2.dp)
+											.background(palette.primary.copy(alpha = if (row.isActive) 0.12f else 0.06f), CircleShape)
 											.testTag("set-overflow:${set.setId}"),
 									) {
 										Icon(
@@ -377,7 +346,7 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 						stringResource(R.string.category_set_last),
 						Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
 						style = MaterialTheme.typography.bodySmall,
-						color = MaterialTheme.colorScheme.onSurfaceVariant,
+						color = colors.onSurface.copy(alpha = 0.82f),
 					)
 				}
 				val createShape = RoundedCornerShape(24.dp)
@@ -388,13 +357,13 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 						.padding(horizontal = 18.dp, vertical = 10.dp)
 						.fillMaxWidth()
 						.heightIn(min = 58.dp)
-						.categorySetsGlass(palette, createShape, emphasis = 0.12f, glowWidth = 0.dp, solidBorder = false)
-						.dashedOutline(palette.resolvedPrimary().copy(alpha = 0.88f), 24.dp, 1.5.dp)
+						.background(colors.surface.copy(alpha = 0.88f), createShape)
+						.dashedOutline(palette.primary, 24.dp, 1.5.dp)
 						.testTag("set-create"),
 					shape = createShape,
 					colors = ButtonDefaults.buttonColors(
 						containerColor = Color.Transparent,
-						contentColor = palette.resolvedPrimary(),
+						contentColor = createInk,
 						disabledContainerColor = Color.Transparent,
 						disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
 					),
@@ -403,7 +372,7 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 					Box(
 						Modifier
 							.size(36.dp)
-							.border(1.5.dp, palette.resolvedPrimary(), CircleShape),
+							.border(1.5.dp, palette.primary, CircleShape),
 						contentAlignment = Alignment.Center,
 					) {
 						Icon(painterResource(R.drawable.ic_add), null, Modifier.size(24.dp))
@@ -423,13 +392,12 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 						.padding(bottom = 14.dp)
 						.fillMaxWidth()
 						.heightIn(min = 58.dp)
-						.categorySetsAccent(palette, doneShape)
 						.testTag("set-done"),
 					shape = doneShape,
 					colors = ButtonDefaults.buttonColors(
-						containerColor = Color.Transparent,
-						contentColor = palette.resolvedOnPrimary(),
-						disabledContainerColor = Color.Transparent,
+						containerColor = palette.primary,
+						contentColor = colors.onPrimary,
+						disabledContainerColor = palette.primary.copy(alpha = 0.16f),
 						disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
 					),
 				) {
@@ -485,60 +453,82 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 	} else androidx.compose.ui.window.SecureFlagPolicy.Inherit
 }
 
-private fun MiyorareVisualPalette.resolvedPrimary(): Color = primary
-
 @Composable
-private fun MiyorareVisualPalette.resolvedOnPrimary(): Color = if (isModern) onButton else MaterialTheme.colorScheme.onPrimary
-
-@Composable
-private fun Modifier.categorySetsGlass(
-	palette: MiyorareVisualPalette,
-	shape: Shape,
-	emphasis: Float,
-	glowWidth: Dp,
-	solidBorder: Boolean = true,
-): Modifier {
-	val strength = emphasis.coerceIn(0f, 1f)
-	val colors = if (palette.isModern) {
-		listOf(
-			palette.surfaceGradientStart.copy(alpha = 0.70f + strength * 0.12f),
-			palette.surfaceGradientMiddle.copy(alpha = 0.60f + strength * 0.18f),
-			palette.surfaceGradientEnd.copy(alpha = 0.66f + strength * 0.16f),
-		)
-	} else {
-		listOf(
-			MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-			MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
-			MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-		)
+private fun SetDetails(row: CategorySetRow, palette: MiyorareVisualPalette, modifier: Modifier) {
+	val colors = MaterialTheme.colorScheme
+	BoxWithConstraints(modifier) {
+		// Reserve both controls before deciding whether the badge fits beside the title.
+		val stacked = maxWidth < 220.dp * LocalDensity.current.fontScale
+		Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+			Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+				Text(
+					row.set.title,
+					Modifier.testTag("set-title:${row.set.setId}"),
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					style = MaterialTheme.typography.titleLarge,
+					color = colors.onSurface,
+				)
+				Text(
+					when {
+						row.categoryCount == 0 -> stringResource(R.string.category_set_no_categories)
+						row.mangaCount > 0 && row.novelCount > 0 -> stringResource(
+							R.string.category_set_category_breakdown, row.mangaCount, row.novelCount,
+						)
+						else -> pluralStringResource(R.plurals.category_set_category_count, row.categoryCount, row.categoryCount)
+					},
+					Modifier.testTag("set-count:${row.set.setId}"),
+					style = MaterialTheme.typography.bodyMedium,
+					color = colors.onSurface.copy(alpha = 0.82f),
+				)
+				if (row.isActive && stacked) ActiveSetBadge(palette, Modifier.padding(top = 3.dp))
+			}
+			if (row.isActive && !stacked) ActiveSetBadge(palette, Modifier.padding(start = 8.dp))
+		}
 	}
-	val borderColor = if (palette.isModern) {
-		palette.borderHighlight.copy(alpha = 0.48f + strength * 0.42f)
-	} else MaterialTheme.colorScheme.outlineVariant
-	val glow = if (palette.isModern) palette.glow.copy(alpha = 0.16f + strength * 0.30f) else Color.Transparent
-	return this
-		.background(Brush.verticalGradient(colors), shape)
-		.then(if (glowWidth > 0.dp && glow.alpha > 0f) Modifier.border(glowWidth, glow, shape) else Modifier)
-		.then(if (solidBorder) Modifier.border(1.dp, borderColor, shape) else Modifier)
 }
 
 @Composable
-private fun Modifier.categorySetsAccent(palette: MiyorareVisualPalette, shape: Shape): Modifier {
-	if (!palette.isModern) {
-		return background(MaterialTheme.colorScheme.primary, shape)
+private fun ActiveSetBadge(palette: MiyorareVisualPalette, modifier: Modifier) {
+	Row(
+		modifier.testTag("set-active-badge")
+			.background(palette.primary, RoundedCornerShape(50))
+			.padding(horizontal = 10.dp, vertical = 5.dp),
+		verticalAlignment = Alignment.CenterVertically,
+	) {
+		Icon(painterResource(R.drawable.ic_check), null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimary)
+		Text(
+			stringResource(R.string.category_set_active),
+			Modifier.padding(start = 5.dp),
+			style = MaterialTheme.typography.labelLarge,
+			color = MaterialTheme.colorScheme.onPrimary,
+		)
 	}
-	return background(
-		Brush.horizontalGradient(
-			listOf(
-				palette.accentGradientStart.copy(alpha = 0.92f),
-				palette.accentGradientMiddle.copy(alpha = 0.94f),
-				palette.accentGradientEnd.copy(alpha = 0.92f),
-			),
-		),
-		shape,
-	)
-		.border(5.dp, palette.glow.copy(alpha = 0.42f), shape)
-		.border(1.dp, palette.borderHighlight.copy(alpha = 0.92f), shape)
+}
+
+private fun Modifier.categorySetCard(
+	palette: MiyorareVisualPalette,
+	colors: ColorScheme,
+	active: Boolean,
+	dragging: Boolean,
+): Modifier {
+	val shape = RoundedCornerShape(26.dp)
+	val dark = colors.surface.luminance() < colors.onSurface.luminance()
+	val light = if (dark) colors.onSurface else colors.surface
+	val shade = if (dark) colors.surface else colors.onSurface
+	val face = when {
+		!active -> palette.surfaceGradientMiddle
+		dark -> light.copy(alpha = 0.08f).compositeOver(palette.surfaceGradientMiddle)
+		else -> colors.surface
+	}
+	val highlight = light.copy(alpha = if (active) 0.10f else 0.06f).compositeOver(face)
+	val tint = palette.primary.copy(alpha = if (active) 0.09f else 0.03f).compositeOver(face)
+	val rim = Brush.verticalGradient(listOf(light.copy(alpha = 0.65f), palette.border.copy(alpha = 0.32f)))
+	return shadow(if (dragging) 8.dp else 3.dp, shape, clip = false, ambientColor = shade, spotColor = shade)
+		.background(Brush.linearGradient(listOf(
+			highlight.copy(alpha = 0.86f), face.copy(alpha = 0.61f), tint.copy(alpha = 0.78f),
+		)), shape)
+		.then(if (active) Modifier.border(2.dp, palette.primary, shape) else Modifier.border(1.dp, rim, shape))
 }
 
 @Composable
@@ -551,6 +541,8 @@ private fun Modifier.dashedOutline(color: Color, cornerRadius: Dp, width: Dp): M
 	return drawBehind {
 		drawRoundRect(
 			color = color,
+			topLeft = androidx.compose.ui.geometry.Offset(strokePx / 2, strokePx / 2),
+			size = androidx.compose.ui.geometry.Size(size.width - strokePx, size.height - strokePx),
 			cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius),
 			style = Stroke(
 				width = strokePx,

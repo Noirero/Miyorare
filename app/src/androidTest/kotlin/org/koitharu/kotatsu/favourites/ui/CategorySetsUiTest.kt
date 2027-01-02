@@ -22,6 +22,21 @@ import android.widget.RadioButton
 import android.widget.TextView
 import androidx.core.view.descendants
 import androidx.preference.PreferenceManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.core.view.drawToBitmap
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -70,7 +85,11 @@ import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.NavItem
 import org.koitharu.kotatsu.core.prefs.SurfacePart
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.miyorareThemeColors
 import org.koitharu.kotatsu.core.ui.neonGlass
+import org.koitharu.kotatsu.favourites.ui.sets.CategorySetsDialog
+import org.koitharu.kotatsu.favourites.ui.sets.showCategorySets
+import org.koitharu.kotatsu.settings.compose.MiyorareThemePreview
 import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
@@ -2090,6 +2109,102 @@ class CategorySetsUiTest {
 			}
 		}
 	}
+
+	@Test fun manageSetsGlassUsesCustomRedAndEmeraldInLightAndDark() {
+		val space = FavouriteSpace.NORMAL
+		val id = sets.getValue(space).first().setId
+		val title = "📚🌸 " + "Koleksi favorit ".repeat(12).trim()
+		runBlocking { repository.renameSet(id, title, space) }
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			launch().use { scenario ->
+				scenario.onActivity { showCategorySets(it.supportFragmentManager, space) }
+				awaitSelected("set-row:$id")
+				for (dark in listOf(false, true)) for (wallpaper in listOf(Color.White, Color.Black)) {
+					val key = "glass-$preset-$dark-${wallpaper.toArgb()}"
+					lateinit var host: ComposeView
+					scenario.onActivity { activity ->
+						val sheet = activity.supportFragmentManager.findFragmentByTag("category_sets") as CategorySetsDialog
+						host = sheet.requireView() as ComposeView
+						// Exercise the real sheet and its ViewModel without changing device settings or wallpaper.
+						host.setContent {
+							MiyorareThemePreview(dark) {
+								val density = Density(LocalDensity.current.density, if (dark) 1.45f else 1f)
+								CompositionLocalProvider(
+									LocalDensity provides density,
+									LocalLayoutDirection provides if (dark) LayoutDirection.Rtl else LayoutDirection.Ltr,
+								) {
+									Box(Modifier.testTag(key).widthIn(max = if (dark) 320.dp else 420.dp).background(wallpaper)) {
+										sheet.ManageSetsSheet()
+									}
+								}
+							}
+						}
+					}
+					await { compose.onAllNodesWithTag(key).fetchSemanticsNodes().isNotEmpty() }
+					awaitSelected("set-row:$id")
+					compose.waitForIdle()
+					fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
+						.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+					val badge = bounds("set-active-badge")
+					val name = bounds("set-title:$id")
+					val menu = bounds("set-overflow:$id")
+					val drag = bounds("set-drag:$id")
+					assertFalse(key, name.overlaps(badge) || name.overlaps(menu) || badge.overlaps(menu))
+					assertTrue(key, if (dark) drag.left > menu.right && badge.top >= name.bottom else drag.right < menu.left)
+					compose.onNodeWithTag("set-title:$id", useUnmergedTree = true).assertTextEquals(title)
+					compose.onNodeWithTag("set-drag:$id").assertContentDescriptionEquals(context.getString(R.string.category_set_drag, title))
+					compose.onNodeWithTag("set-overflow:$id").assertContentDescriptionEquals(context.getString(R.string.category_set_overflow, title))
+					compose.onNodeWithTag("set-close").assertContentDescriptionEquals(context.getString(R.string.close))
+					compose.onNodeWithTag("set-create").assertTextEquals(context.getString(R.string.category_set_create_new))
+					compose.onNodeWithTag("set-done").assertTextEquals(context.getString(R.string.done))
+					val primary = miyorareThemeColors(
+						preset, "#FF0000", darkTheme = dark, amoled = false,
+						effectLevel = org.koitharu.kotatsu.core.prefs.VisualEffectLevel.BALANCED,
+					).visualPalette.primary.toArgb()
+					val bitmap = compose.runOnIdle { host.drawToBitmap() }
+					try {
+						// Inspect the actual top stroke on the card and dashed button, not their icons.
+						for (tag in listOf("set-row:$id", "set-active-badge", "set-create", "set-done")) {
+							val rect = bounds(tag)
+							val stroke = tag == "set-create" || tag == "set-row:$id"
+							val y0 = rect.top.toInt()
+							val y1 = if (stroke) y0 + (4 * compose.density.density).toInt() else rect.bottom.toInt()
+							val hits = (y0 until y1).sumOf { y ->
+								(rect.left.toInt() until rect.right.toInt()).count { x ->
+									val pixel = bitmap.getPixel(x, y)
+									absChannelDifference(pixel, primary) <= 6
+								}
+							}
+							assertTrue("$key $tag primary pixels=$hits", hits > rect.width / 5)
+						}
+						for (tag in listOf("set-title:$id", "set-count:$id")) {
+							val rect = bounds(tag)
+							var light = 0.0
+							var shade = 1.0
+							for (y in rect.top.toInt() until rect.bottom.toInt()) {
+								for (x in rect.left.toInt() until rect.right.toInt()) {
+									val value = androidx.core.graphics.ColorUtils.calculateLuminance(bitmap.getPixel(x, y))
+									light = maxOf(light, value)
+									shade = minOf(shade, value)
+								}
+							}
+							assertTrue("$key $tag", (light + 0.05) / (shade + 0.05) >= 4.5)
+						}
+					} finally { bitmap.recycle() }
+				}
+			}
+		}
+	}
+
+	private fun absChannelDifference(a: Int, b: Int): Int = maxOf(
+		kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)),
+		kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)),
+		kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b)),
+	)
 
 	@Test fun manySetsScrollAndCloseDoneAndSwipeDismiss() {
 		val space = FavouriteSpace.NORMAL
