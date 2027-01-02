@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
+import org.koitharu.kotatsu.details.data.ChapterPersonalKey
 import org.koitharu.kotatsu.details.data.MangaNotesRepository
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMangaMigrator
@@ -49,8 +50,8 @@ class MigrationBatchVisibilityTest {
 			for (manga in listOf(withChapterRating, withTrackerScore, unrated)) dao.upsert(manga.toEntity())
 			val personal = database.getChapterPersonalDao()
 			val scrobbling = database.getScrobblingDao()
-			val rating = ChapterPersonalEntity(withChapterRating.id, oldSource.name, "/chapter", 4, null)
-			personal.upsert(rating)
+			val key = ChapterPersonalKey(oldSource.name, "/chapter")
+			database.getChapterRatingsDao().edit(withChapterRating.id, FavouriteSpace.PRIVATE.dbValue, key, 4)
 			personal.upsert(ChapterPersonalEntity(unrated.id, oldSource.name, "/chapter", null, null))
 			scrobbling.upsert(ScrobblingEntity(1, 2, withTrackerScore.id, 3L, null, 5, null, 0.8f))
 			scrobbling.upsert(ScrobblingEntity(1, 3, unrated.id, 4L, null, 6, null, 0f))
@@ -62,10 +63,14 @@ class MigrationBatchVisibilityTest {
 				assertNotNull(dao.find(manga.id))
 				assertNull(dao.find(mihonMangaId(target.name, manga.url)))
 			}
-			assertEquals(rating, personal.find(withChapterRating.id, oldSource.name, "/chapter"))
+			assertEquals(4, database.getChapterRatingsDao().find(withChapterRating.id, 1, key.source, key.url)?.rating)
 			assertEquals(0.8f, checkNotNull(scrobbling.find(1, withTrackerScore.id)).rating, 0f)
-			assertEquals(mihonMangaId(target.name, unrated.url), migrate(unrated, target))
+			val destinationId = mihonMangaId(target.name, unrated.url)
+			scrobbling.upsert(ScrobblingEntity(1, 9, destinationId, 8L, null, 2, null, 0.7f))
+			assertEquals(destinationId, migrate(unrated, target))
 			assertNull(dao.find(unrated.id))
+			assertEquals(8L, scrobbling.find(1, destinationId)?.targetId)
+			assertEquals(0.7f, checkNotNull(scrobbling.find(1, destinationId)).rating, 0f)
 		} finally {
 			database.close()
 		}

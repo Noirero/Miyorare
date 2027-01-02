@@ -418,6 +418,7 @@ class LocalBackupRepository @Inject constructor(
 		val ratingEntries = HashSet<FavouriteSpace>()
 		var downloadPathHints = emptyList<DownloadPathHintBackup>()
 		val restoredMangaIds = HashSet<Long>()
+		val restoredChapterParents = HashSet<Long>()
 		val restoredLinks = HashMap<Long, MutableSet<RestoredLink>>()
 		val historyConflicts = HashMap<Long, HistoryEntity>()
 		val normalCategoryIdMap = HashMap<Long, Long>()
@@ -519,7 +520,7 @@ class LocalBackupRepository @Inject constructor(
 						return result + CompositeResult.failure(IllegalArgumentException("Duplicate chapter ratings section"))
 					}
 					// Archives emitted by this writer follow their parent sections.
-					result += restoreChapterRatings(input, ratingSpace, diagnostics, privateChange)
+					result += restoreChapterRatings(input, ratingSpace, diagnostics, privateChange, restoredChapterParents)
 				}
 				input.closeEntry()
 				entry = input.nextEntry
@@ -659,6 +660,7 @@ class LocalBackupRepository @Inject constructor(
 							restoredMangaIds = restoredMangaIds,
 							onBatchProcessed = { count -> reportProcessed(count) },
 							mangaOf = { it.manga },
+							onRecordRestored = { restoredChapterParents += it.manga.id },
 							validateIdentity = { item, manga ->
 								item.chapters.forEach { chapter ->
 									requireMangaReference("CHAPTERS", manga.id, chapter.mangaId)
@@ -1614,6 +1616,7 @@ class LocalBackupRepository @Inject constructor(
 		space: FavouriteSpace,
 		diagnostics: RestoreDiagnostics,
 		change: PrivateFavouritesSecurityStore.Change?,
+		restoredChapterParents: Set<Long>,
 	): CompositeResult {
 		check((space == FavouriteSpace.PRIVATE) == (change != null))
 		var count = 0
@@ -1632,7 +1635,9 @@ class LocalBackupRepository @Inject constructor(
 						val row = entry.toEntity(space.dbValue)
 						val parent = parents[entry.mangaId]?.manga
 						if (row == null || parent == null || parent.source != entry.mangaSource || parent.url != entry.mangaUrl ||
-							(space == FavouriteSpace.NORMAL && !ratings.hasNormalChapter(row.mangaId, row.source, row.url))
+							(space == FavouriteSpace.NORMAL && !ratings.hasNormalChapter(
+								row.mangaId, row.source, row.url, row.mangaId in restoredChapterParents,
+							))
 						) {
 							omitted++
 						} else {
@@ -1838,6 +1843,7 @@ class LocalBackupRepository @Inject constructor(
 		onBatchProcessed: suspend (Int) -> Unit,
 		mangaOf: (T) -> MangaBackup,
 		validateIdentity: (T, MangaBackup) -> Unit = { _, _ -> },
+		onRecordRestored: (T) -> Unit = {},
 		block: suspend MangaDatabase.(T) -> Unit,
 	): CompositeResult {
 		var result = CompositeResult.EMPTY
@@ -1873,6 +1879,7 @@ class LocalBackupRepository @Inject constructor(
 			}
 			if (batchRestore.isSuccess) {
 				restoredMangaIds.addAll(batchRestore.getOrThrow())
+				batch.forEach(onRecordRestored)
 				result += CompositeResult.success(batch.size)
 			} else {
 				for (item in batch) {
@@ -1884,7 +1891,10 @@ class LocalBackupRepository @Inject constructor(
 							database.block(item)
 						}
 					}
-					if (single.isSuccess) restoredMangaIds.add(manga.id)
+					if (single.isSuccess) {
+						restoredMangaIds.add(manga.id)
+						onRecordRestored(item)
+					}
 					result += single
 				}
 			}

@@ -238,9 +238,11 @@ class TrackerCatalogViewModel @Inject constructor(
 
 	fun openTrackingEditor() {
 		if (!scoresAllowed || mode != CatalogScreenMode.DETAILS || !mutableAccount.value.authorized || mutableTracking.value.loading) return
+		val accountId = mutableAccount.value.user?.id ?: return
 		mutableTrackingEditor.value = CatalogTrackingEditorState(
 			visible = true,
 			existing = mutableTracking.value.entry,
+			accountId = accountId,
 		)
 	}
 
@@ -259,7 +261,7 @@ class TrackerCatalogViewModel @Inject constructor(
 		mutableTrackingEditor.value = editor.copy(saving = true, failure = null)
 		trackingJob = viewModelScope.launch {
 			try {
-				val entry = accountRepository.saveTracking(target, draft, editor.existing, scoreOrigin)
+				val entry = accountRepository.saveTracking(target, draft, editor.existing, scoreOrigin, editor.accountId)
 				if (token == trackingGeneration) {
 					mutableTracking.value = CatalogTrackingState(entry = entry)
 					mutableKnownTracking.update { it + (entry.targetId to entry) }
@@ -296,7 +298,7 @@ class TrackerCatalogViewModel @Inject constructor(
 		mutableTrackingEditor.value = editor.copy(removing = true, failure = null)
 		trackingJob = viewModelScope.launch {
 			try {
-				accountRepository.removeTracking(target, editor.existing, scoreOrigin)
+				accountRepository.removeTracking(target, editor.existing, scoreOrigin, editor.accountId)
 				if (token == trackingGeneration) {
 					mutableTracking.value = CatalogTrackingState(entry = null)
 					val targetId = target.remoteId.toLong()

@@ -58,6 +58,7 @@ data class CatalogTrackingEditorState(
 	val saving: Boolean = false,
 	val removing: Boolean = false,
 	val failure: CatalogTrackingMutationFailure? = null,
+	val accountId: Long? = null,
 )
 
 enum class CatalogTrackingFeedbackAction {

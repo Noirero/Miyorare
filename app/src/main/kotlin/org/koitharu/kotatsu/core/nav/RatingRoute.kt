@@ -31,6 +31,8 @@ internal object RatingRoute {
 
 	fun read(intent: Intent): FavouriteSpace? = resolve(intent.extras?.getBinder(KEY))
 
+	fun read(arguments: Bundle?): FavouriteSpace? = resolve(arguments?.getBinder(KEY))
+
 	private fun resolve(proof: Any?): FavouriteSpace? {
 		return proofs.entries.firstOrNull { it.value === proof }?.key
 	}

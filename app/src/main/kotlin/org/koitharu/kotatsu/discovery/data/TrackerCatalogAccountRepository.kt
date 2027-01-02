@@ -61,7 +61,8 @@ class TrackerCatalogAccountRepository @Inject constructor(
 	@ScrobblerType(ScrobblerService.MANGABAKA) private val mangaBakaHttp: OkHttpClient,
 ) {
 	private val lock = Any()
-	private val remoteState = EnumMap<ScrobblerService, MutableMap<Long, CatalogTrackingEntry?>>(ScrobblerService::class.java)
+	private data class AccountTracking(val accountId: Long, val entries: MutableMap<Long, CatalogTrackingEntry?> = LinkedHashMap())
+	private val remoteState = EnumMap<ScrobblerService, AccountTracking>(ScrobblerService::class.java)
 
 	fun snapshot(service: ScrobblerService): CatalogAccountState {
 		val repository = repositories[service]
@@ -97,6 +98,7 @@ class TrackerCatalogAccountRepository @Inject constructor(
 
 	suspend fun knownTracking(service: ScrobblerService): Map<Long, CatalogTrackingEntry> {
 		if (!repositories[service].isAuthorized) return emptyMap()
+		val accountId = repositories[service].cachedUser?.id
 		val result = LinkedHashMap<Long, CatalogTrackingEntry>()
 		database.getScrobblingDao().observe(service.id).first().forEach { row ->
 			if (!database.getPrivateFavouritesDao().isPrivateOnly(row.mangaId)) {
@@ -104,16 +106,17 @@ class TrackerCatalogAccountRepository @Inject constructor(
 			}
 		}
 		synchronized(lock) {
-			remoteState[service]?.forEach { (targetId, entry) ->
+			remoteState[service]?.takeIf { it.accountId == accountId }?.entries?.forEach { (targetId, entry) ->
 				if (entry == null) result.remove(targetId) else result[targetId] = entry
 			}
 		}
-		return result
+		return result.takeIf { accountId == repositories[service].cachedUser?.id && repositories[service].isAuthorized }.orEmpty()
 	}
 
 	suspend fun tracking(key: TrackerCatalogKey): CatalogTrackingEntry? {
 		requireSupported(key.service)
 		requireAuthorized(key.service)
+		val account = repositories[key.service].cachedUser ?: repositories[key.service].loadUser()
 		val entry = when (key.service) {
 			ScrobblerService.ANILIST -> readAniList(key)
 			ScrobblerService.MAL -> readMAL(key)
@@ -121,7 +124,8 @@ class TrackerCatalogAccountRepository @Inject constructor(
 			ScrobblerService.MANGABAKA -> readMangaBaka(key)
 			else -> error("Unsupported Tracker Home account service ${key.service}")
 		}
-		remember(key.service, key.remoteId.toLong(), entry)
+		if (repositories[key.service].cachedUser?.id != account.id) throw CatalogAccountUnauthorizedException(key.service)
+		remember(key.service, account.id, key.remoteId.toLong(), entry)
 		return entry
 	}
 
@@ -130,11 +134,13 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		draft: CatalogTrackingDraft,
 		existing: CatalogTrackingEntry?,
 		scoreOrigin: FavouriteSpace? = null,
+		expectedAccountId: Long? = null,
 	): CatalogTrackingEntry {
 		require(scoreOrigin == FavouriteSpace.NORMAL)
 		requireSupported(key.service)
 		requireAuthorized(key.service)
 		val account = repositories[key.service].cachedUser ?: repositories[key.service].loadUser()
+		if (account.id != expectedAccountId) throw CatalogAccountUnauthorizedException(key.service)
 		require(draft.status in catalogSupportedTrackingStatuses(key.service)) { "Unsupported ${key.service} status ${draft.status}" }
 		val remoteExisting = existing ?: tracking(key)
 		val editedScore = draft.rating.takeIf { it != (remoteExisting?.rating ?: 0f) }
@@ -149,15 +155,18 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		}
 		require(repositories[key.service].cachedUser?.id == account.id)
 		syncPersistedAssociations(entry, account.id, startedAt, editedScore != null)
-		remember(key.service, key.remoteId.toLong(), entry)
+		remember(key.service, account.id, key.remoteId.toLong(), entry)
 		return entry
 	}
 
-	suspend fun removeTracking(key: TrackerCatalogKey, existing: CatalogTrackingEntry?, scoreOrigin: FavouriteSpace? = null) {
+	suspend fun removeTracking(
+		key: TrackerCatalogKey, existing: CatalogTrackingEntry?, scoreOrigin: FavouriteSpace?, expectedAccountId: Long?,
+	) {
 		require(scoreOrigin == FavouriteSpace.NORMAL)
 		requireSupported(key.service)
 		requireAuthorized(key.service)
 		val accountId = (repositories[key.service].cachedUser ?: repositories[key.service].loadUser()).id
+		if (accountId != expectedAccountId) throw CatalogAccountUnauthorizedException(key.service)
 		val entry = existing ?: tracking(key) ?: return
 		require(repositories[key.service].cachedUser?.id == accountId)
 		when (key.service) {
@@ -169,7 +178,7 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		}
 		if (repositories[key.service].cachedUser?.id != accountId) return
 		clearPersistedAssociations(entry, accountId)
-		remember(key.service, key.remoteId.toLong(), null)
+		remember(key.service, accountId, key.remoteId.toLong(), null)
 	}
 
 	private suspend fun syncPersistedAssociations(entry: CatalogTrackingEntry, accountId: Long, editedAt: Long, scoreEdited: Boolean) {
@@ -414,9 +423,12 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		rating = rating.takeIf { hasVerifiedScore() && repositories[service].cachedUser?.id == scoreAccountId } ?: 0f,
 	)
 
-	private fun remember(service: ScrobblerService, targetId: Long, entry: CatalogTrackingEntry?) {
+	private fun remember(service: ScrobblerService, accountId: Long, targetId: Long, entry: CatalogTrackingEntry?) {
 		synchronized(lock) {
-			remoteState.getOrPut(service) { LinkedHashMap() }[targetId] = entry
+			val current = remoteState[service]?.takeIf { it.accountId == accountId } ?: AccountTracking(accountId).also {
+				remoteState[service] = it
+			}
+			current.entries[targetId] = entry
 		}
 	}
 

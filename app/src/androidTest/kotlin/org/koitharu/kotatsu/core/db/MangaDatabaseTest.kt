@@ -23,6 +23,7 @@ import org.koitharu.kotatsu.details.data.ChapterPersonalKey
 import org.koitharu.kotatsu.details.data.ChapterPersonalRepository
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration46To47
 import org.koitharu.kotatsu.core.db.migrations.Migration47To48
 import org.koitharu.kotatsu.core.db.migrations.Migration56To57
@@ -42,7 +43,8 @@ class MangaDatabaseTest {
 
 	@Test
 	fun scopedRatingEditsAndReplayDoNotOverwriteTheOtherRoomOrNotes() = runBlocking {
-		Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build().use { database ->
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
 			val manga = SampleData.manga
 			val key = ChapterPersonalKey(manga.source.name, "/fixture")
 			database.getMangaDao().upsert(manga.toEntity())
@@ -70,6 +72,31 @@ class MangaDatabaseTest {
 			assertEquals(5, ratings.find(manga.id, 1, key.source, key.url)?.rating)
 			assertEquals("Normal note", repository.get(manga.id, key, BookmarkAccess.normal).note)
 			assertEquals("Private note", database.getReadingNotesDao().find(manga.id, key.source, key.url, 1)?.text)
+		} finally {
+			database.close()
+		}
+	}
+
+	@Test
+	fun trackerRefreshAndLegacyBackupKeepTheLastConfirmedScore() = runBlocking {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val dao = database.getScrobblingDao()
+			val legacy = ScrobblingEntity(1, 2, 31, 32, "read", 3, null, 0.8f)
+			dao.upsert(legacy)
+			assertTrue(dao.find(1, 31)?.hasVerifiedScore() == false)
+			assertTrue(dao.confirmScore(legacy, 33, 0.8f, 400))
+			dao.saveProviderResponse(legacy.copy(rating = 0.2f, chapter = 8))
+			assertTrue(dao.restoreProgress(legacy.copy(rating = 0.1f, chapter = 9)))
+			assertTrue(dao.restoreProgress(legacy.copy(rating = 0.4f, chapter = 10, scoreAccountId = 34, scoreUpdatedAt = 500)))
+			assertTrue(dao.restoreProgress(legacy.copy(rating = 0.5f, chapter = 4, scoreAccountId = 33, scoreUpdatedAt = 300)))
+			assertEquals(legacy.copy(chapter = 10, scoreAccountId = 33, scoreUpdatedAt = 400), dao.find(1, 31))
+			assertTrue(dao.confirmScore(legacy, 33, 0f, 600))
+			assertTrue(dao.restoreProgress(legacy.copy(chapter = 11, scoreAccountId = 33, scoreUpdatedAt = 550)))
+			assertEquals(0f, checkNotNull(dao.find(1, 31)).rating, 0f)
+			assertEquals(11, dao.find(1, 31)?.chapter)
+		} finally {
+			database.close()
 		}
 	}
 

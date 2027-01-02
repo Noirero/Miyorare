@@ -3718,6 +3718,13 @@ class LocalBackupIdentityTest {
 		val normal = FavouriteSpace.NORMAL.dbValue
 		val vault = FavouriteSpace.PRIVATE.dbValue
 		val label = "🌱 PRIVATE_NOTE\nنص"
+		val owner = manga(title, "Private fixture", "/manga/$title")
+		database.getMangaDao().upsert(owner)
+		val categoryId = database.getFavouriteCategoriesDao().insert(category("Private rating", 42, FavouriteSpace.PRIVATE))
+		database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(title, categoryId, 0, false, 1, 0))
+		val key = org.koitharu.kotatsu.details.data.ChapterPersonalKey(owner.source, "/private-rating-fixture")
+		val ratings = database.getChapterRatingsDao()
+		ratings.edit(title, vault, key, 5)
 		dao.edit(title, "", "", normal, "Normal note")
 		dao.edit(title, "", "", vault, label)
 		privateSecurity.includePrivateInBackup = true
@@ -3738,12 +3745,16 @@ class LocalBackupIdentityTest {
 		}
 		val automatic = entries(archive())
 		assertFalse(LocalBackupRepository.PRIVATE_NOTES_ENTRY in automatic)
+		assertFalse(LocalBackupRepository.PRIVATE_RATINGS_ENTRY in automatic)
 		assertFalse(automatic.values.any { "PRIVATE_NOTE" in it })
+		assertFalse(automatic.values.any { key.url in it })
 		val manual = archive(access)
 		val exported = entries(manual)
 		assertTrue(exported.getValue(LocalBackupRepository.PRIVATE_NOTES_ENTRY).contains("\"space\":1"))
 		assertTrue("PRIVATE_NOTE" in exported.getValue(LocalBackupRepository.PRIVATE_NOTES_ENTRY))
 		assertFalse("PRIVATE_NOTE" in exported.getValue(LocalBackupRepository.NORMAL_NOTES_ENTRY))
+		assertTrue(key.url in exported.getValue(LocalBackupRepository.PRIVATE_RATINGS_ENTRY))
+		assertFalse(key.url in exported.getValue(LocalBackupRepository.NORMAL_RATINGS_ENTRY))
 		session.lock()
 		session.unlock()
 		assertTrue(runCatching { archive(access) }.exceptionOrNull() is org.koitharu.kotatsu.backup.local.data.PrivateNoteExportExpired)
@@ -3762,11 +3773,15 @@ class LocalBackupIdentityTest {
 		}
 		assertNull(dao.find(title, "", "", normal))
 		assertEquals(label, dao.find(title, "", "", vault)?.text)
+		assertNull(ratings.find(title, normal, key.source, key.url))
+		assertEquals(5, ratings.find(title, vault, key.source, key.url)?.rating)
 		dao.edit(title, "", "", vault, null)
+		ratings.edit(title, vault, key, null)
 		ZipInputStream(manual.inputStream()).use {
 			assertTrue(repository.restorePrivateBackup(it, zipGrant()).isAllSuccess)
 		}
 		assertNull(dao.find(title, "", "", vault)?.text)
+		assertNull(ratings.find(title, vault, key.source, key.url)?.rating)
 	}
 
 	@Test

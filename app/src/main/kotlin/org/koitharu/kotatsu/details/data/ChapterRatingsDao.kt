@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import org.koitharu.kotatsu.core.db.dao.NORMAL_PERSONAL_OWNER
 import org.koitharu.kotatsu.backup.local.data.model.ChapterRatingBackupRow
 import org.koitharu.kotatsu.core.db.dao.NORMAL_RATING_EXPORT_OWNER
 
@@ -38,10 +39,11 @@ abstract class ChapterRatingsDao {
 	@Query("""
 		SELECT EXISTS (
 			SELECT 1 FROM manga AS item JOIN chapters r ON r.manga_id = item.manga_id
-			WHERE r.manga_id = :mangaId AND r.source = :source AND r.url = :url AND $NORMAL_RATING_EXPORT_OWNER
+			WHERE r.manga_id = :mangaId AND r.source = :source AND r.url = :url
+			AND ($NORMAL_RATING_EXPORT_OWNER OR (:restoredParent AND $NORMAL_PERSONAL_OWNER))
 		)
 	""")
-	internal abstract suspend fun hasNormalChapter(mangaId: Long, source: String, url: String): Boolean
+	internal abstract suspend fun hasNormalChapter(mangaId: Long, source: String, url: String, restoredParent: Boolean): Boolean
 
 	@Query("""
 		SELECT r.*, item.source AS manga_source, item.url AS manga_url

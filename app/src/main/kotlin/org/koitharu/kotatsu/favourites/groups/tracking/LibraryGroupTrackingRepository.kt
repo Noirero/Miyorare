@@ -87,7 +87,7 @@ class LibraryGroupTrackingRepository @Inject constructor(
 			service = service,
 			targetTitle = target.name,
 			targetUrl = target.url,
-		).copy(rating = fetchedScore, scoreAccountId = confirmed, scoreUpdatedAt = if (confirmed != null) stamp else 0L)
+		).copy(rating = fetchedScore.takeIf { confirmed != null } ?: 0f, scoreAccountId = confirmed, scoreUpdatedAt = if (confirmed != null) stamp else 0L)
 		val entity = db.withTransaction {
 			val current = dao.find(groupId, service.id)
 			check(current == original) { "Tracking link changed" }

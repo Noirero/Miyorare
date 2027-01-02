@@ -593,7 +593,7 @@ abstract class MangaDao {
 		AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE bookmarks.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM reading_notes n WHERE n.manga_id = manga.manga_id AND n.text IS NOT NULL)
 		AND NOT EXISTS(SELECT 1 FROM chapter_personal p WHERE p.manga_id = manga.manga_id AND p.rating IS NOT NULL)
-		AND NOT EXISTS(SELECT 1 FROM chapter_ratings r WHERE r.manga_id = manga.manga_id AND r.rating IS NOT NULL)
+		AND NOT EXISTS(SELECT 1 FROM chapter_ratings r WHERE r.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM history WHERE history.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM stats WHERE stats.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
