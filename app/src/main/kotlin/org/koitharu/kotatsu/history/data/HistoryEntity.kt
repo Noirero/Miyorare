@@ -3,13 +3,15 @@ package org.koitharu.kotatsu.history.data
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
-import androidx.room.PrimaryKey
+import androidx.room.Index
 import org.koitharu.kotatsu.core.db.TABLE_HISTORY
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 
 @Entity(
 	tableName = TABLE_HISTORY,
+	primaryKeys = ["manga_id", "space"],
+	indices = [Index(value = ["space", "deleted_at", "updated_at", "manga_id"])],
 	foreignKeys = [
 		ForeignKey(
 			entity = MangaEntity::class,
@@ -20,7 +22,6 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 	],
 )
 data class HistoryEntity(
-	@PrimaryKey(autoGenerate = false)
 	@ColumnInfo(name = "manga_id") val mangaId: Long,
 	@ColumnInfo(name = "created_at") val createdAt: Long,
 	@ColumnInfo(name = "updated_at") val updatedAt: Long,
@@ -30,7 +31,7 @@ data class HistoryEntity(
 	@ColumnInfo(name = "percent") val percent: Float,
 	@ColumnInfo(name = "deleted_at") val deletedAt: Long,
 	@ColumnInfo(name = "chapters") val chaptersCount: Int,
-	@ColumnInfo(name = "space", index = true, defaultValue = "0") val space: Int = FavouriteSpace.NORMAL.dbValue,
+	@ColumnInfo(name = "space", defaultValue = "0") val space: Int,
 )
 
 // ZIP and Drive carry Normal history only. Membership cannot grant access to another cursor,

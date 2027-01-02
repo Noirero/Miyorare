@@ -130,7 +130,7 @@ class MigrationBatchVisibilityTest {
             val manga = SampleData.manga.copy(id = mangaId, source = MissingMangaSource(sourceName))
             database.getMangaDao().upsert(manga.toEntity())
             database.getHistoryDao().insert(
-                org.koitharu.kotatsu.history.data.HistoryEntity(mangaId, 1, 2, 0L, 3, 0.2f, 0.5f, 0, 4),
+                org.koitharu.kotatsu.history.data.HistoryEntity(mangaId, 1, 2, 0L, 3, 0.2f, 0.5f, 0, 4, space = 0),
             )
             // The legacy history-inclusive query intentionally remains unchanged.
             assertTrue(database.getMangaDao().isMigrationEntryVisible(mangaId))
@@ -153,7 +153,7 @@ class MigrationBatchVisibilityTest {
                 migrate = { error("History-only must not migrate") },
             )
             assertEquals(MigrationBatchStatus.INTERRUPTED, blockedCheck.status)
-            assertNotNull(database.getHistoryDao().findIncludingDeleted(mangaId))
+            assertNotNull(database.getHistoryDao().findIncludingDeleted(mangaId, 0))
             assertNull(database.getMangaDao().preservedDestination(mangaId))
             assertFalse(database.getMangaDao().isNormalMigrationFavourite(mangaId))
         } finally {

@@ -46,7 +46,7 @@ class TrackingProgressPolicyTest {
 		scroll = 0f,
 		percent = 0f,
 		deletedAt = deletedAt,
-		chaptersCount = chapters.size,
+		chaptersCount = chapters.size, space = 0,
 	)
 
 	private fun chapter(id: Long) = MangaChapter(

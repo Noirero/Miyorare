@@ -87,8 +87,7 @@ class FavouriteUnreadCounter @Inject constructor(
         if (mangaIds.isEmpty()) return Snapshot(emptyMap(), emptyMap())
         val ids = mangaIds.distinct()
         val histories = ids.chunked(DB_QUERY_BATCH_SIZE)
-            .flatMap { database.getHistoryDao().findByIds(it) }
-            .filter { it.space == space.dbValue }
+            .flatMap { database.getHistoryDao().findByIds(it, space.dbValue) }
             .associateBy { it.mangaId }
         if (!includeUnread) return Snapshot(histories, emptyMap(), legacyNovelIds = legacyNovelIds)
 

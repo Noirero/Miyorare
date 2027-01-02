@@ -14,7 +14,7 @@ class Migration59To60(private val context: Context) : Migration(59, 60) {
 		val live = context.getDatabasePath("kotatsu-db")
 		if (db.path == live.absolutePath) {
 			check(db.inTransaction())
-			preserveDatabase(live, context.noBackupFilesDir)
+			preserveDatabase(live, context.noBackupFilesDir, "pre-feed-", 59)
 		}
 		// A restored schema can already contain the new columns. Never reassign a scoped row.
 		if (db.query("SELECT 1 FROM sqlite_master WHERE name='feed_counters'").use { it.moveToFirst() }) {
@@ -46,8 +46,8 @@ class Migration59To60(private val context: Context) : Migration(59, 60) {
 }
 
 /** SQLiteOpenHelper holds the upgrade writer lock. Recover journals only on the private copy. */
-private fun preserveDatabase(source: File, root: File) {
-	val dir = Files.createTempDirectory(root.toPath(), "pre-feed-").toFile()
+internal fun preserveDatabase(source: File, root: File, prefix: String, lastVersion: Int) {
+	val dir = Files.createTempDirectory(root.toPath(), prefix).toFile()
 	try {
 		Os.chmod(dir.path, 448) // 0700, credential-protected noBackupFilesDir
 		val copy = dir.resolve("database")
@@ -64,7 +64,7 @@ private fun preserveDatabase(source: File, root: File) {
 		SQLiteDatabase.openDatabase(copy.path, null, SQLiteDatabase.OPEN_READWRITE) {
 			throw IOException("Invalid recovery database")
 		}.use { checked ->
-			check(checked.version in 1..59)
+			check(checked.version in 1..lastVersion)
 			checked.rawQuery("PRAGMA integrity_check", null).use { check(it.moveToFirst() && it.getString(0) == "ok") }
 			checked.rawQuery("PRAGMA foreign_key_check", null).use { check(!it.moveToFirst()) }
 		}

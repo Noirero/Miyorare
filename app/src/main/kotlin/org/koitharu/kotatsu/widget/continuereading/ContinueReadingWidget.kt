@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.Log
 import android.util.SizeF
 import android.widget.RemoteViews
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -31,12 +32,12 @@ class ContinueReadingWidget : AppWidgetProvider() {
 	) {
 		runAsync(context, TAG) { appContext ->
 			val entryPoint = appContext.widgetEntryPoint()
-			val manga = entryPoint.historyRepository.getLastOrNull()
-			val history = manga?.let { entryPoint.historyRepository.getOne(it) }
+			val manga = entryPoint.historyRepository.getLastOrNull(FavouriteSpace.NORMAL)
+			val history = manga?.let { entryPoint.historyRepository.getOne(it, FavouriteSpace.NORMAL) }
 
 			// Pass 1: render text-only state immediately so the widget never sits blank.
 			for (widgetId in appWidgetIds) {
-				val views = if (manga != null) {
+				val views = if (manga != null && history != null) {
 					buildContent(appContext, manga, history, wideCover = null)
 				} else {
 					buildEmpty(appContext)
@@ -47,7 +48,7 @@ class ContinueReadingWidget : AppWidgetProvider() {
 			// Pass 2: load cover per widget instance, sized to the actual slot pixels so the
 			// rounded corners stay crisp at every resize and the cover fills the height with
 			// no wasted padding.
-			if (manga != null) {
+			if (manga != null && history != null) {
 				for (widgetId in appWidgetIds) {
 					val (slotW, slotH) = coverSlotPx(appContext, appWidgetManager, widgetId)
 					val wideCover = WidgetCoverLoader.load(
@@ -67,6 +68,8 @@ class ContinueReadingWidget : AppWidgetProvider() {
 						cornerRadiusPx = WidgetCoverLoader.dpToPx(appContext, 8).toFloat(),
 					)
 					if (wideCover != null || compactCover != null) {
+						if (entryPoint.historyRepository.getLastOrNull(FavouriteSpace.NORMAL)?.id != manga.id ||
+							entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL) != history) break
 						appWidgetManager.updateAppWidget(
 							widgetId,
 							buildContent(appContext, manga, history, wideCover, compactCover),

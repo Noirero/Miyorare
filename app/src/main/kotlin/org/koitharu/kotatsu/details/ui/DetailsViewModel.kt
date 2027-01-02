@@ -675,7 +675,7 @@ class DetailsViewModel @Inject constructor(
 			val manga = mangaDetails.firstOrNull { !it?.chapters.isNullOrEmpty() } ?: return@launchJob
 			val h = history.firstOrNull()
 			if (h != null) {
-				progressUpdateUseCase(manga.toManga())
+				progressUpdateUseCase(manga.toManga(), favouriteSpace)
 			}
 		}
 		launchJob(Dispatchers.Default) {

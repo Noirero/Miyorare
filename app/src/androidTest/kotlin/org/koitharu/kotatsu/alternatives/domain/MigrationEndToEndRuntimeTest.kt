@@ -228,7 +228,7 @@ class MigrationEndToEndRuntimeTest {
         assertEquals(target.id, index.getCanonicalRemoteIds(listOf(old.id))[old.id])
         migrateProvider.get()(target, selectedAgain, lossless = true, requireLibraryEntry = true)
         assertTrue(index.getDownloadAliasPaths(listOf(target.id)).isEmpty())
-        assertNull(database.getHistoryDao().find(target.id))
+        assertNull(database.getHistoryDao().find(target.id, 0))
         assertNull(notes.get(target.id))
         assertNull(profiles.get(target.id))
         assertTrue(settings.getChapterReadOverrides(target.id).isEmpty())
@@ -249,7 +249,7 @@ class MigrationEndToEndRuntimeTest {
         assertNull(MigrationExecutionPolicy.select(ambiguous, MigrationSelection.of(manualNew), false))
         val reviewed = checkNotNull(MigrationExecutionPolicy.select(ambiguous, MigrationSelection.of(manualNew), true))
         migrateProvider.get()(manualOld, reviewed, lossless = true, requireLibraryEntry = true)
-        assertEquals(history(manualNew), database.getHistoryDao().find(manualNew.id))
+        assertEquals(history(manualNew), database.getHistoryDao().find(manualNew.id, 0))
         assertEquals(StatsEntity(manualNew.id, 40, 1200, 12, 1), database.getStatsDao().findAll(manualNew.id).single())
         assertTrue(database.getStatsDao().findAll(manualOld.id).isEmpty())
         assertEquals("P5 note", notes.get(manualNew.id))
@@ -262,9 +262,9 @@ class MigrationEndToEndRuntimeTest {
         for (lossless in listOf(false, true)) {
             val shared = runCatching { migrateProvider.get()(privateOld, privateNew, lossless = lossless) }
             assertTrue(shared.exceptionOrNull() is MigrateUseCase.SourceChangedException)
-            assertEquals(history(privateOld), database.getHistoryDao().find(privateOld.id))
+            assertEquals(history(privateOld), database.getHistoryDao().find(privateOld.id, 0))
         }
-        database.getHistoryDao().updateSpace(privateOld.id, 1)
+        database.getHistoryDao().insert(history(privateOld).copy(space = 1))
         database.getFavouritesDao().delete(privateOld.id)
         assertFalse(database.getMangaDao().isMigrationEntryVisible(privateOld.id))
         val veto = runCatching { migrateProvider.get()(privateOld, privateNew, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
@@ -277,8 +277,9 @@ class MigrationEndToEndRuntimeTest {
         }
         assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(privateOld.id))
         assertEquals("P5 note", notes.get(privateOld.id))
-        assertEquals(history(privateOld).copy(space = 1), database.getHistoryDao().find(privateOld.id))
-        assertNull(database.getHistoryDao().find(privateNew.id))
+        assertEquals(history(privateOld), database.getHistoryDao().find(privateOld.id, 0))
+        assertEquals(history(privateOld).copy(space = 1), database.getHistoryDao().find(privateOld.id, 1))
+        assertNull(database.getHistoryDao().find(privateNew.id, 0))
         assertFalse(database.getMangaDao().isMigrationEntryVisible(privateNew.id))
 
         val publicOld = manga(993001, "P5_OLD")
@@ -299,7 +300,7 @@ class MigrationEndToEndRuntimeTest {
         database.getHistoryDao().insert(history(legacyOld))
         migrateProvider.get()(legacyOld, legacyNew)
         assertEquals("Legacy progress recalculation remains intentional", 1f,
-            checkNotNull(database.getHistoryDao().find(legacyNew.id)).percent, 0f)
+            checkNotNull(database.getHistoryDao().find(legacyNew.id, 0)).percent, 0f)
 
         val ambiguousOld = manga(992001, "P5_OLD")
         val oneTarget = manga(992002, "P5_NEW")
@@ -380,8 +381,8 @@ class MigrationEndToEndRuntimeTest {
             database.getFavouritesDao().findAllRaw(target.id).sortedBy { it.categoryId })
         assertTrue(database.getPrivateFavouritesDao().findAllRaw(old.id).isEmpty())
         assertEquals(listOf(privateFavourite(target.id)), database.getPrivateFavouritesDao().findAllRaw(target.id))
-        assertNull(database.getHistoryDao().find(old.id))
-        assertNull(database.getHistoryDao().find(target.id))
+        assertNull(database.getHistoryDao().find(old.id, 0))
+        assertNull(database.getHistoryDao().find(target.id, 0))
         assertEquals(listOf(bookmark(target, 987301)), database.getBookmarksDao().findAll(target.id))
         assertTrue(database.getBookmarksDao().findAll(old.id).isEmpty())
         assertEquals(preferences(target.id), database.getPreferencesDao().find(target.id))
@@ -550,7 +551,7 @@ class MigrationEndToEndRuntimeTest {
 
     private fun favourite(id: Long, category: Int) = FavouriteEntity(id, category.toLong(), category - NORMAL_A, category == NORMAL_A, 10, 0)
     private fun privateFavourite(id: Long) = PrivateFavouriteEntity(id, PRIVATE.toLong(), 3, true, 20, 0)
-    private fun history(manga: Manga) = HistoryEntity(manga.id, 20, 30, chapter(manga).id, 4, 0.35f, 0.7f, 0, 1)
+    private fun history(manga: Manga) = HistoryEntity(manga.id, 20, 30, chapter(manga).id, 4, 0.35f, 0.7f, 0, 1, space = 0)
     private fun bookmark(manga: Manga, pageId: Long) = BookmarkEntity(manga.id, pageId, chapter(manga).id, 3, 0, "https://fixture.invalid/page.png", 10, 0.3f, "Bookmark note")
     private fun preferences(id: Long) = MangaPrefsEntity(id, 1, 0.2f, 0.3f, true, false, true,
         "Personal title", null, null, "Personal author", "Personal artist", "Personal description", true)

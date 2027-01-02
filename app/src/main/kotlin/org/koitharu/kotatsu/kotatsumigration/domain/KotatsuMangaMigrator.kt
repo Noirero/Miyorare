@@ -206,7 +206,7 @@ class KotatsuMangaMigrator @Inject constructor(
 
 			// history — percent preserved and chapter pointer translated to the Mihon identity
 			val historyDao = database.getHistoryDao()
-			historyDao.find(oldId)?.let { h ->
+			historyDao.find(oldId, FavouriteSpace.NORMAL.dbValue)?.let { h ->
 				historyDao.upsert(
 					HistoryEntity(
 						mangaId = newId,
@@ -223,7 +223,7 @@ class KotatsuMangaMigrator @Inject constructor(
 				)
 			}
 
-			// stats — FK -> history(manga_id), so the new history above must already exist
+			// Move sessions before retiring their manga parent.
 			val statsDao = database.getStatsDao()
 			for (s in statsDao.findAll(oldId)) {
 				statsDao.upsert(s.copy(mangaId = newId))

@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.history.domain
 
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import androidx.lifecycle.SavedStateHandle
 import org.koitharu.kotatsu.core.os.NetworkState
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.history.data.HistoryRepository
@@ -12,8 +15,11 @@ class HistoryListQuickFilter @Inject constructor(
 	private val settings: AppSettings,
 	private val repository: HistoryRepository,
 	networkState: NetworkState,
+	savedStateHandle: SavedStateHandle,
 	private val mihonExtensionManager: MihonExtensionManager,
 ) : MangaListQuickFilter(settings) {
+
+	private val space = FavouriteSpace.fromArgument(savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue)
 
 	init {
 		setFilterOption(ListFilterOption.Downloaded, !networkState.value)
@@ -30,13 +36,13 @@ class HistoryListQuickFilter @Inject constructor(
 		if (!settings.isNsfwContentDisabled) {
 			add(ListFilterOption.Macro.NSFW)
 		}
-		repository.getPopularTags(3).mapTo(this) {
+		repository.getPopularTags(3, space).mapTo(this) {
 			ListFilterOption.Tag(it)
 		}
 		// Ensure extensions are loaded before reading source names from the DB, so
 		// MangaSource("MIHON_<id>") resolves to a real MihonMangaSource with a display name.
 		mihonExtensionManager.ensureReady()
-		repository.getPopularSources(3).mapTo(this) {
+		repository.getPopularSources(3, space).mapTo(this) {
 			ListFilterOption.Source(it)
 		}
 	}

@@ -1398,8 +1398,8 @@ class ReaderViewModel @Inject constructor(
             val key = resolveChapterPersonalKey(selectedChapter, details.sourceManga.chapters.orEmpty())
             val saved = chapterProgressRepository.get(manga.id, favouriteSpace, key, chapterId)
             if (saved != null) return ReaderState(chapterId, saved.page, saved.scroll)
-            val history = database.getHistoryDao().find(manga.id)
-            return if (history?.chapterId == chapterId && history.space == favouriteSpace.dbValue) {
+            val history = database.getHistoryDao().find(manga.id, favouriteSpace.dbValue)
+            return if (history?.chapterId == chapterId) {
                 ReaderState(chapterId, history.page, history.scroll.toInt())
             } else ReaderState(chapterId, 0, 0)
         }

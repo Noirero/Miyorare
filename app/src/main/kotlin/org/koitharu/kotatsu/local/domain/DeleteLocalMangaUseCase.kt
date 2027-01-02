@@ -108,7 +108,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 		val original = if (manga.isLocal) localMangaRepository.getRemoteManga(manga) else manga
 		localMangaRepository.delete(victim, space, beforeDelete) || throw IOException("Unable to delete file")
 		runCatchingCancellable {
-			historyRepository.deleteOrSwap(victim, original)
+			historyRepository.deleteOrSwap(victim, original, space)
 		}.onFailure {
 			it.printStackTraceDebug()
 		}
@@ -466,7 +466,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 		if (!localMangaRepository.deleteExhentaiDestinationCopy(proven.local, beforeDelete = beforeDelete)) return@withLock false
 		// A physical Local entry can have its own reading history. Keep the remote history intact.
 		if (victim.id != remote.id) {
-			runCatchingCancellable { historyRepository.deleteOrSwap(victim, original) }
+			runCatchingCancellable { historyRepository.deleteOrSwap(victim, original, space) }
 				.onFailure(Throwable::printStackTraceDebug)
 		}
 		true

@@ -62,19 +62,8 @@ class HistoryWidget : AppWidgetProvider() {
 		if (mangaId == 0L) return
 		runAsync(context, TAG) { appContext ->
 			val entryPoint = appContext.widgetEntryPoint()
-			// Collection widgets can be a frame behind a privacy change. Re-check both current
-			// Private membership and the persisted read space before opening a stale Normal History row.
-			// The explicit isolation-disabled mode remains the only override, matching HistoryDao.
-			val isPrivate = runCatching {
-				entryPoint.favouritesRepository.isFavorite(mangaId, FavouriteSpace.PRIVATE)
-			}.getOrDefault(false)
-			val isPrivateHistory = runCatching {
-				entryPoint.database.getHistoryDao().find(mangaId)?.space == FavouriteSpace.PRIVATE.dbValue
-			}.getOrDefault(false)
-			val isolationDisabled = runCatching {
-				entryPoint.favouritesRepository.isPrivateIsolationDisabled()
-			}.getOrDefault(false)
-			if ((isPrivate || isPrivateHistory) && !isolationDisabled) {
+			// A cached click must still refer to a live Normal visit.
+			if (entryPoint.database.getHistoryDao().find(mangaId, FavouriteSpace.NORMAL.dbValue) == null) {
 				nudgeAll(appContext)
 				return@runAsync
 			}
@@ -89,7 +78,7 @@ class HistoryWidget : AppWidgetProvider() {
 				play -> WidgetIntents.readerIntent(
 					context = appContext,
 					manga = manga,
-					history = entryPoint.historyRepository.getOne(manga),
+					history = entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL),
 				)
 
 				else -> AppRouter.detailsIntent(appContext, manga)

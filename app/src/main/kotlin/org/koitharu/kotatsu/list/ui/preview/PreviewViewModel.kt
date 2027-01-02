@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.plus
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.core.model.getPreferredBranch
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -45,9 +47,10 @@ class PreviewViewModel @Inject constructor(
 		savedStateHandle.require<ParcelableManga>(AppRouter.KEY_MANGA).manga,
 	)
 
+	private val space = FavouriteSpace.fromArgument(savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue)
 	val footer = combine(
 		manga,
-		historyRepository.observeOne(manga.value.id),
+		historyRepository.observeOne(manga.value.id, space),
 		manga.flatMapLatest { historyRepository.observeShouldSkip(it) }.distinctUntilChanged(),
 	) { m, history, incognito ->
 		if (m.chapters == null) {

@@ -88,7 +88,7 @@ class AppBackupAgentTest {
 		val tracks = database.getScrobblingDao().findAll(mangaId)
 		assertEquals(7, tracks.size)
 		assertTrue(report.missingTrackers.isEmpty())
-		assertNotNull(database.getHistoryDao().find(mangaId))
+		assertNotNull(database.getHistoryDao().find(mangaId, 0))
 	}
 
 	@Test
@@ -138,7 +138,7 @@ class AppBackupAgentTest {
 		backupManager.restoreBackup(writeFixture(fixture))
 
 		val mangaId = mihonMangaId("MIHON_123", "https://fixture.example/manga/1")
-		val history = database.getHistoryDao().find(mangaId)
+		val history = database.getHistoryDao().find(mangaId, 0)
 
 		assertNotNull(history)
 		assertTrue((history?.percent ?: 0f) > 0f)
@@ -168,7 +168,7 @@ class AppBackupAgentTest {
 		backupManager.restoreBackup(writeFixture(fixture))
 
 		val mangaId = mihonMangaId("MIHON_123", mangaUrl)
-		assertNull(database.getHistoryDao().find(mangaId))
+		assertNull(database.getHistoryDao().find(mangaId, 0))
 	}
 
 	@Test
@@ -206,7 +206,7 @@ class AppBackupAgentTest {
 		backupManager.restoreBackup(writeFixture(fixture))
 
 		val mangaId = mihonMangaId("MIHON_123", mangaUrl)
-		val history = database.getHistoryDao().find(mangaId)
+		val history = database.getHistoryDao().find(mangaId, 0)
 		assertEquals(mihonChapterId("MIHON_123", chapters[1].url), history?.chapterId)
 		assertEquals(2f / 3f, history?.percent)
 	}

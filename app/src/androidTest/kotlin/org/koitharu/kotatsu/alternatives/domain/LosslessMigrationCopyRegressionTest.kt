@@ -66,7 +66,7 @@ class LosslessMigrationCopyRegressionTest {
 					scroll = 0.5f,
 					percent = 0.8f,
 					deletedAt = 0L,
-					chaptersCount = 1,
+					chaptersCount = 1, space = 0,
 				),
 			)
 			database.getBookmarksDao().insert(
@@ -136,7 +136,7 @@ class LosslessMigrationCopyRegressionTest {
 			copy(oldManga, newManga)
 
 			// Source remains fully usable.
-			assertEquals(oldChapter.id, database.getHistoryDao().find(oldId)?.chapterId)
+			assertEquals(oldChapter.id, database.getHistoryDao().find(oldId, 0)?.chapterId)
 			assertEquals(oldChapter.id, database.getBookmarksDao().findAll(oldId).single().chapterId)
 			assertEquals(oldChapter.id, database.getTracksDao().find(oldId)?.lastChapterId)
 			assertEquals("copy-manga-note", notes.get(oldId))
@@ -144,7 +144,7 @@ class LosslessMigrationCopyRegressionTest {
 			assertEquals(mapOf(oldChapter.id to true), settings.getChapterReadOverrides(oldId))
 
 			// Destination receives the transferable reading/library state with conservative chapter mapping.
-			assertEquals(newChapter.id, database.getHistoryDao().find(newId)?.chapterId)
+			assertEquals(newChapter.id, database.getHistoryDao().find(newId, 0)?.chapterId)
 			assertEquals(newChapter.id, database.getBookmarksDao().findAll(newId).single().chapterId)
 			assertEquals(newChapter.id, database.getTracksDao().find(newId)?.lastChapterId)
 			val personal = database.getChapterPersonalDao().find(newId, newChapter.source.name, newChapter.url)

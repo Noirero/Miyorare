@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import kotlinx.coroutines.runBlocking
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.widget.common.WidgetCoverLoader
@@ -131,7 +132,7 @@ private class HistoryWidgetFactory(
 		manga: Manga,
 		entryPoint: WidgetEntryPoint,
 	): Int {
-		val percent = entryPoint.historyRepository.getOne(manga)?.percent ?: 0f
+		val percent = entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL)?.percent ?: 0f
 		return (percent.coerceIn(0f, 1f) * 100f).roundToInt()
 	}
 

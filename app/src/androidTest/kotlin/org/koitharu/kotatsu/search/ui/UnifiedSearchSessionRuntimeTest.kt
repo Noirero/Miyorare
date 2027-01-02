@@ -429,7 +429,7 @@ class UnifiedSearchSessionRuntimeTest {
 			val exception = projection().getValue(restricted.id)
 			assertTrue("Fixture must have a saved badge before isolation is enabled", exception.isSaved)
 			assertNotNull("Fixture must have an override", exception.override)
-			assertNotNull("Fixture must have reading progress", exception.progress)
+			assertNull("A Normal result never borrows Private progress, even without a lock", exception.progress)
 			PrivateFavouritesIsolation.setDisabled(db, false)
 			val safe = projection()
 			assertEquals(fixtures.mapTo(HashSet()) { it.id }, safe.keys)
@@ -447,7 +447,7 @@ class UnifiedSearchSessionRuntimeTest {
 			val sharedHit = safe.getValue(shared.id)
 			assertFalse("Shared membership alone is not proof of a Normal download", sharedHit.isSaved)
 			assertNotNull("Existing shared override authority is retained", sharedHit.override)
-			assertNull("Existing Normal History predicate excludes shared Private membership", sharedHit.progress)
+			assertEquals("Normal progress survives shared membership", 0.5f, sharedHit.progress?.percent)
 			download(shared, FavouriteSpace.NORMAL)
 			assertTrue("A separate authorized Normal copy must restore the Saved badge", projection().getValue(shared.id).isSaved)
 

@@ -45,6 +45,9 @@ data class SyncSnapshot(
 	@SerialName("config") val config: SyncConfig? = null,
 	// Older v6 readers ignore this extension and can still decode every ordinary membership.
 	@SerialName("favourite_deletions") val favouriteDeletions: List<SyncFavouriteDeletion> = emptyList(),
+	// After the retention window, discard title and cursor data but reject stale offline visits.
+	@EncodeDefault(EncodeDefault.Mode.NEVER)
+	@SerialName("normal_history_deletions") val normalHistoryDeletions: Map<Long, Long> = emptyMap(),
 ) {
 
 	companion object {

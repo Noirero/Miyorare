@@ -15,7 +15,7 @@ abstract class TagsDao {
 		"""
 		SELECT tags.* FROM tags
 		LEFT JOIN manga_tags ON tags.tag_id = manga_tags.tag_id
-		WHERE manga_tags.manga_id IN (SELECT manga_id FROM history UNION SELECT manga_id FROM favourites)
+		WHERE manga_tags.manga_id IN (SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0 UNION SELECT manga_id FROM favourites)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga_tags.manga_id AND pf.deleted_at = 0)
@@ -63,7 +63,7 @@ abstract class TagsDao {
 		SELECT tags.* FROM tags
 		LEFT JOIN manga_tags ON tags.tag_id = manga_tags.tag_id
 		WHERE title LIKE :query
-			AND manga_tags.manga_id IN (SELECT manga_id FROM history UNION SELECT manga_id FROM favourites)
+			AND manga_tags.manga_id IN (SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0 UNION SELECT manga_id FROM favourites)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga_tags.manga_id AND pf.deleted_at = 0)

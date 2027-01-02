@@ -87,7 +87,7 @@ class DuplicatesUseCase @Inject constructor(
 				categories = rows.mapNotNull { row ->
 					row.categories.singleOrNull()?.takeIf { it.deletedAt == 0L }?.title
 				}.distinct(),
-				progress = historyDao.find(existing.id)?.percent ?: PROGRESS_NONE,
+				progress = historyDao.find(existing.id, FavouriteSpace.NORMAL.dbValue)?.percent ?: PROGRESS_NONE,
 				canReplace = !existing.source.isLocal && !manga.source.isLocal,
 			)
 		}.sortedByDescending { it.chaptersCount }
@@ -132,7 +132,7 @@ class DuplicatesUseCase @Inject constructor(
 						?.takeIf { it.deletedAt == 0L && it.space == FavouriteSpace.PRIVATE.dbValue }
 						?.title
 				}.distinct(),
-				progress = historyDao.find(existing.id)?.percent ?: PROGRESS_NONE,
+				progress = historyDao.find(existing.id, FavouriteSpace.PRIVATE.dbValue)?.percent ?: PROGRESS_NONE,
 				canReplace = privateDao.isPrivateOnly(existing.id) &&
 					!existing.source.isLocal && !manga.source.isLocal,
 			)

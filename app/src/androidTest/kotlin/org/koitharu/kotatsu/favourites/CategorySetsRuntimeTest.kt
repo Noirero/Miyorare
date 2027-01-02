@@ -335,7 +335,7 @@ class CategorySetsRuntimeTest {
 		assertEquals(setOf(a), repository.getCategoriesIds(manga.id))
 		assertEquals(oldB, dao.findAllForSync().single { it.categoryId == b })
 
-		database.getHistoryDao().insert(HistoryEntity(manga.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+		database.getHistoryDao().insert(HistoryEntity(manga.id, 1, 1, 1, 0, 0f, 0f, 0, 1, space = 0))
 		val stats = database.getStatsDao()
 		stats.upsert(StatsEntity(manga.id, 1000, 600000, 10, 1))
 		assertEquals(0L, stats.getSessions(0, setOf(b)).sumOf { it.duration })

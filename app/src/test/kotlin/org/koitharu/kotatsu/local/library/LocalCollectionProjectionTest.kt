@@ -50,7 +50,7 @@ class LocalCollectionProjectionTest {
         type: LocalContentType? = null, filter: LocalReadingFilter = LocalReadingFilter.ALL,
         sort: LocalLibrarySort = LocalLibrarySort.TITLE_ASC) = projectLocalCollection(books, history, query, type, filter, sort, false)
 
-    private fun history(percent: Float, updated: Long = 1) = HistoryEntity(1, 1, updated, 1, 0, 0f, percent, 0, 1)
+    private fun history(percent: Float, updated: Long = 1) = HistoryEntity(1, 1, updated, 1, 0, 0f, percent, 0, 1, space = 0)
     private fun book(title: String, extension: String, added: Long = 0, modified: Long = 0): LocalBook {
         val chapter = Node("$title/ch", "content://test/$title/ch", "1.$extension", false, 10, modified)
         return LocalBook("content://test", Node(title, "content://test/$title", title, true, 0, 0),

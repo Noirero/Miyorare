@@ -28,6 +28,34 @@ import org.koitharu.kotatsu.sync.data.model.SyncTrack
 class SyncMergerTest {
 
 	@Test
+	fun `history arbitration keeps deletion on ties and rejects foreign claims in either direction`() {
+		fun row(updated: Long, deleted: Long, owner: Int? = 0) =
+			SyncHistory(MANGA_ID, 1, updated, 3, 4, 0f, .5f, deleted, 5, manga(), owner)
+		val removed = row(3, 10)
+		val fresh = row(11, 0)
+		val foreign = listOf(row(99, 0, 1), row(100, 101, 1), row(102, 0, null), row(103, 0, -1))
+		for (other in listOf(row(2, 0), row(10, 0), fresh)) {
+			val expected = if (other === fresh) fresh else removed
+			assertSame(expected, SyncMerger.mergeHistory(listOf(removed), foreign + other).single())
+			assertSame(expected, SyncMerger.mergeHistory(foreign + other, listOf(removed)).single())
+		}
+		assertTrue(SyncMerger.mergeHistory(foreign, listOf(removed), propagateDeletions = false).isEmpty())
+		val compact = SyncSnapshot(history = foreign + removed).resolveHistoryDeletions(cutoff = 11)
+		assertTrue(compact.history.isEmpty())
+		assertEquals(mapOf(MANGA_ID to 10L), compact.normalHistoryDeletions)
+		val encoded = Json.encodeToString(SyncSnapshot.serializer(), compact)
+		assertFalse(encoded.contains("chapter_id"))
+		val restored = Json.decodeFromString(SyncSnapshot.serializer(), encoded)
+		for (stale in listOf(row(1, 0), row(10, 0))) {
+			val duplicate = SyncSnapshot(history = listOf(stale))
+			assertTrue(checkNotNull(SyncMerger.combine(listOf(restored, duplicate))).history.isEmpty())
+			assertTrue(checkNotNull(SyncMerger.combine(listOf(duplicate, restored))).history.isEmpty())
+		}
+		assertSame(fresh, restored.copy(history = listOf(fresh)).resolveHistoryDeletions().history.single())
+		assertTrue(restored.scrubPrivateOnly(setOf(MANGA_ID)).normalHistoryDeletions.isEmpty())
+	}
+
+	@Test
 	fun `shared titles retain Normal membership without unowned personal data on Drive`() {
 		val snapshot = SyncSnapshot(
 			favourites = listOf(favourite(0)),

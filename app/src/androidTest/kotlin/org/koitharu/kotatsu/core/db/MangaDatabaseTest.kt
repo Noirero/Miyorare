@@ -27,6 +27,112 @@ class MangaDatabaseTest {
 	private val migrations = getDatabaseMigrations(context)
 
 	@Test
+	fun historyUpgradeRetainsOwnersStatsAndRecoveryCopy() = runTest {
+		for (version in listOf(50, 60)) {
+			val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "history-test").toFile()
+			val file = dir.resolve("kotatsu-db")
+			val agent = agentFor(dir)
+			fun open() = Room.databaseBuilder(context, MangaDatabase::class.java, file.path)
+				.addMigrations(*getDatabaseMigrations(agent)).build()
+			try {
+				val fixture = open()
+				try {
+					val sql = fixture.openHelper.writableDatabase
+					sql.execSQL("DROP TABLE stats")
+					sql.execSQL("DROP TABLE history")
+					val owner = if (version == 60) ", space INTEGER NOT NULL DEFAULT 0" else ""
+					sql.execSQL("""CREATE TABLE history (manga_id INTEGER NOT NULL PRIMARY KEY,
+						created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, chapter_id INTEGER NOT NULL,
+						page INTEGER NOT NULL, scroll REAL NOT NULL, percent REAL NOT NULL,
+						deleted_at INTEGER NOT NULL, chapters INTEGER NOT NULL $owner,
+						FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
+					if (version == 60) sql.execSQL("CREATE INDEX index_history_space ON history(space)")
+					sql.execSQL("""CREATE TABLE stats (manga_id INTEGER NOT NULL, started_at INTEGER NOT NULL,
+						duration INTEGER NOT NULL, pages INTEGER NOT NULL, chapters INTEGER NOT NULL,
+						verified_normal INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(manga_id, started_at),
+						FOREIGN KEY(manga_id) REFERENCES history(manga_id) ON DELETE CASCADE)""")
+					sql.execSQL("INSERT INTO favourite_categories VALUES (1,1,0,'A','A',0,0,0,0,0),(2,1,0,'B','A',0,0,0,0,1)")
+					for (id in 1..6) {
+						sql.execSQL("""INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
+							VALUES ($id,'Book$id','/$id','/$id',0,0,'','LOCAL')""")
+						if (id in listOf(1, 3, 4)) sql.execSQL("""INSERT INTO favourites
+							(manga_id,category_id,sort_key,pinned,created_at,deleted_at) VALUES ($id,1,$id,0,1,${if (id == 4) 50 else 0})""")
+						if (id in listOf(2, 3, 5)) sql.execSQL("""INSERT INTO private_favourites
+							(manga_id,category_id,sort_key,pinned,created_at,deleted_at) VALUES ($id,2,$id,0,1,0)""")
+						val suffix = when {
+							version == 50 -> ""
+							id == 2 -> ",1"
+							id == 6 -> ",-1"
+							else -> ",0"
+						}
+						sql.execSQL("INSERT INTO history VALUES ($id,1,${id * 10},42,7,0.25,0.5,0,10$suffix)")
+						sql.execSQL("INSERT INTO stats VALUES ($id,1,50,6,2,${if (id == 2) 0 else 1})")
+					}
+					if (version == 50) {
+						for (column in listOf("preserved_to_manga_id", "simple_migration_preserved")) {
+							sql.execSQL("ALTER TABLE manga DROP COLUMN $column")
+						}
+						for (column in listOf("enabled", "red", "green", "blue", "alpha", "mode")) {
+							sql.execSQL("ALTER TABLE preferences DROP COLUMN cf_custom_$column")
+						}
+						sql.execSQL("DROP TABLE chapter_progress")
+						sql.execSQL("ALTER TABLE bookmarks DROP COLUMN origin")
+						sql.execSQL("DROP TABLE private_chapter_cache")
+						sql.execSQL("ALTER TABLE stats DROP COLUMN verified_normal")
+						for (table in listOf("reader_journey_chapters", "reader_journey_achievements", "reader_journey_profile")) {
+							sql.execSQL("DROP TABLE $table")
+						}
+						Migration46To47().migrate(sql)
+						Migration47To48().migrate(sql)
+					} else {
+						// Fail late, after both copies and table swaps, inside SQLiteOpenHelper's transaction.
+						sql.execSQL("CREATE INDEX index_history_space_deleted_at_updated_at_manga_id ON manga(manga_id)")
+					}
+					sql.execSQL("DROP TABLE room_master_table")
+					sql.version = version
+				} finally { fixture.close() }
+				if (version == 60) {
+					val interrupted = open()
+					try {
+						assertTrue(runCatching { interrupted.openHelper.writableDatabase }.isFailure)
+					} finally { interrupted.close() }
+					val recovery = dir.listFiles().orEmpty().first { it.resolve("verified").isFile }.resolve("database")
+					for (source in listOf(file, recovery)) {
+						android.database.sqlite.SQLiteDatabase.openDatabase(source.path, null, 0).use { old ->
+							assertEquals(60, old.version)
+							old.rawQuery("SELECT COUNT(*) FROM stats JOIN history USING(manga_id)", null).use {
+								check(it.moveToFirst()); assertEquals(6, it.getInt(0))
+							}
+							if (source == file) old.execSQL("DROP INDEX index_history_space_deleted_at_updated_at_manga_id")
+						}
+					}
+				}
+				repeat(2) {
+					val db = open()
+					try {
+						val sql = db.openHelper.writableDatabase
+						assertEquals(61, sql.version)
+						migrations.last().migrate(sql)
+						val dao = db.getHistoryDao()
+						val normal = if (version == 50) listOf(6L, 5L, 4L, 3L, 2L, 1L) else listOf(5L, 4L, 3L, 1L)
+						assertEquals(normal, dao.findAll(0, 10, 0).map { it.history.mangaId })
+						assertEquals(if (version == 50) emptyList<Long>() else listOf(2L), dao.findAll(0, 10, 1).map { it.history.mangaId })
+						for (id in 1L..6L) {
+							val owner = if (version == 50) 0 else when (id) { 2L -> 1; 6L -> -1; else -> 0 }
+							val row = checkNotNull(dao.find(id, owner))
+							assertEquals(org.koitharu.kotatsu.history.data.HistoryEntity(id, 1, id * 10, 42, 7, .25f, .5f, 0, 10, owner), row)
+							val stats = db.getStatsDao().findAll(id).single()
+							assertEquals(org.koitharu.kotatsu.stats.data.StatsEntity(id, 1, 50, 6, 2, version == 60 && id != 2L), stats)
+						}
+						sql.query("SELECT COUNT(*) FROM history").use { check(it.moveToFirst()); assertEquals(6, it.getInt(0)) }
+						sql.query("PRAGMA foreign_key_check").use { assertTrue(!it.moveToFirst()) }
+					} finally { db.close() }
+				}
+			} finally { dir.deleteRecursively() }
+		}
+	}
+
+	@Test
 	fun upgradeFrom59RetriesAfterInterruptedWriteAndConservesFeed() = runTest {
 		val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "feed-test").toFile()
 		val file = dir.resolve("kotatsu-db")
@@ -94,7 +200,7 @@ class MangaDatabaseTest {
 					assertEquals(listOf("legacy:8", "legacy:9"), rows.map { it.eventId })
 					assertEquals(listOf(true, false), rows.map { it.isUnread })
 					assertTrue(rows.all { it.space == -1 && it.chapters == "same" && it.chapterIds == "41" && it.createdAt == 1L })
-					assertEquals(41L, db.getHistoryDao().find(1)?.chapterId)
+					assertEquals(41L, db.getHistoryDao().find(1, 0)?.chapterId)
 					db.openHelper.writableDatabase.query("SELECT count FROM feed_counters WHERE space=-1").use {
 						check(it.moveToFirst()); assertEquals(37, it.getInt(0))
 					}
@@ -245,7 +351,7 @@ class MangaDatabaseTest {
 				assertTrue(installed.getReaderJourneyDao().normalAwardsForExport().isEmpty())
 				assertEquals(1, installed.getPrivateFavouritesDao().findMemberships().size)
 				assertTrue(installed.getFavouriteCategoriesDao().findAll().isEmpty())
-				assertEquals(null, installed.getHistoryDao().find(7))
+				assertEquals(null, installed.getHistoryDao().find(7, 1))
 				assertTrue(!batch.recover(agent, installed, security) { true })
 				assertEquals(RestoreQuarantine.State.RECOVERED, RestoreQuarantine.list(agent).single().state())
 				assertRetained(dir, source, "kotatsu-db", wal = true)
@@ -349,7 +455,7 @@ class MangaDatabaseTest {
 			val installed = Room.databaseBuilder(context, MangaDatabase::class.java, live.path).build()
 			try {
 				assertEquals("Public", installed.getMangaDao().find(1)?.manga?.title)
-				assertEquals(0, installed.getHistoryDao().find(1)?.space)
+				assertEquals(0, installed.getHistoryDao().find(1, 0)?.space)
 				assertEquals(null, installed.getMangaDao().find(2))
 				assertTrue(installed.getPrivateFavouritesDao().findMemberships().isEmpty())
 				assertTrue(installed.getFavouriteCategoriesDao().findAllInSpace(1).isEmpty())

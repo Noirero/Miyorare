@@ -15,6 +15,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.history.data.HistoryRepository
@@ -60,6 +61,7 @@ class AppShortcutManagerTest {
 			scroll = 2,
 			percent = 0.3f,
 			force = false,
+			space = FavouriteSpace.NORMAL,
 		)
 		awaitUpdate()
 

@@ -8,6 +8,27 @@ import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncFavouriteDeletion
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 
+/** A compact deletion can only be superseded by a strictly newer Normal visit. */
+internal fun SyncSnapshot.resolveHistoryDeletions(cutoff: Long = 0L): SyncSnapshot {
+	val removed = normalHistoryDeletions.filterValues { it > 0 }.toMutableMap()
+	val visits = SyncMerger.mergeHistory(emptyList(), history).filter { row ->
+		val version = maxOf(row.createdAt, row.updatedAt, row.deletedAt)
+		when {
+			version <= (removed[row.mangaId] ?: Long.MIN_VALUE) -> false
+			row.deletedAt != 0L && row.deletedAt < cutoff -> {
+				removed[row.mangaId] = version
+				false
+			}
+			else -> {
+				removed.remove(row.mangaId)
+				true
+			}
+		}
+	}
+	return if (visits == history && removed == normalHistoryDeletions) this
+	else copy(history = visits, normalHistoryDeletions = removed)
+}
+
 internal fun SyncSnapshot.normalFeedOnly(blocked: Set<Long> = emptySet()): SyncSnapshot {
 	val logs = feed.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
 	val counters = tracks.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
@@ -42,7 +63,7 @@ internal fun SyncSnapshot.scrubPrivateOnly(
 	personalBlocked: Set<Long> = ids,
 	onSkip: () -> Unit = {},
 ): SyncSnapshot {
-	val normal = normalJourneyOnly(ids, privateCache).normalConfigOnly(ids, personalBlocked, onSkip)
+	val normal = resolveHistoryDeletions().normalJourneyOnly(ids, privateCache).normalConfigOnly(ids, personalBlocked, onSkip)
 		.normalPersonalOnly(personalBlocked, onSkip)
 	if (ids.isEmpty()) return normal
 	var redacted = false
@@ -57,15 +78,17 @@ internal fun SyncSnapshot.scrubPrivateOnly(
 			}
 		}
 	}
-	val progress = history.filterNot { it.mangaId in ids || it.manga.id in ids }
+	val progress = normal.history.filterNot { it.mangaId in ids || it.manga.id in ids }
+	val removals = normal.normalHistoryDeletions.filterKeys { it !in ids }
 	val tracking = tracks.filterNot { it.mangaId in ids || it.manga.id in ids }
 	val logs = feed.filterNot { it.mangaId in ids || it.manga.id in ids }
-	if (!redacted && memberships.size == favourites.size && progress.size == history.size &&
+	if (!redacted && memberships.size == favourites.size && progress.size == normal.history.size &&
+		removals.size == normal.normalHistoryDeletions.size &&
 		tracking.size == tracks.size &&
 		logs.size == feed.size
 	) return normal
 	return normal.copy(
-		favourites = memberships, history = progress,
+		favourites = memberships, history = progress, normalHistoryDeletions = removals,
 		tracks = tracking, feed = logs,
 	)
 }

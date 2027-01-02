@@ -167,7 +167,7 @@ class LosslessMigrationTransfer @Inject constructor(
 		}
 
 		val historyDao = database.getHistoryDao()
-		val oldHistory = historyDao.findIncludingDeleted(oldId)
+		val oldHistory = historyDao.findIncludingDeleted(oldId, FavouriteSpace.NORMAL.dbValue)
 		val migratedHistory = oldHistory?.let { history ->
 			history.copyForMigration(
 				mangaId = newId,
@@ -177,7 +177,7 @@ class LosslessMigrationTransfer @Inject constructor(
 				}.takeIf { it > 0 } ?: history.chaptersCount,
 			)
 		}
-		val targetHistory = historyDao.findIncludingDeleted(newId)
+		val targetHistory = historyDao.findIncludingDeleted(newId, FavouriteSpace.NORMAL.dbValue)
 		if (migratedHistory != null && targetHistory != null && !sameHistory(migratedHistory, targetHistory)) {
 			conflict("Destination manga already has different reading history", MigrationConflictReason.DESTINATION_HISTORY)
 		}
@@ -188,7 +188,7 @@ class LosslessMigrationTransfer @Inject constructor(
 		migrateStats(oldId, newId)
 
 		if (oldHistory != null && oldHistory.deletedAt == 0L) {
-			historyDao.delete(oldId)
+			historyDao.delete(oldId, FavouriteSpace.NORMAL.dbValue)
 		}
 
 		val tracksDao = database.getTracksDao()
@@ -454,6 +454,7 @@ class LosslessMigrationTransfer @Inject constructor(
 		scroll = scroll,
 		percent = percent,
 		deletedAt = deletedAt,
+		space = space,
 		chaptersCount = chaptersCount,
 	)
 

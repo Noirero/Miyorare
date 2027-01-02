@@ -942,17 +942,17 @@ class MihonBackupManager @Inject constructor(
 
       val historyDao = db.getHistoryDao()
       val space = favouriteSpaceForMihonRestoreTarget(target)
-      val existingHistory = historyDao.findIncludingDeletedByIds(ids).associateByTo(HashMap()) { it.mangaId }
+      val existingHistory = historyDao.findIncludingDeletedByIds(ids, space.dbValue).associateByTo(HashMap()) { it.mangaId }
       val visits = db.getChapterProgressDao().findAll(ids, space.dbValue)
         .groupBy({ it.mangaId }, { it.key() })
       pending.forEach { item ->
         val id = item.manga.id
         val incoming = item.history ?: return@forEach
         val existing = existingHistory[id]
-        // The history key is shared and update() preserves its old owner, even for tombstones.
+        // Compare only with the selected destination, including its tombstone.
         if (existing != null) {
           if (existing.space != space.dbValue) return@forEach
-          if (incoming.updatedAt < maxOf(existing.updatedAt, existing.deletedAt)) return@forEach
+          if (incoming.updatedAt < existing.updatedAt || (existing.deletedAt != 0L && incoming.updatedAt <= existing.deletedAt)) return@forEach
         }
         historyDao.upsert(incoming)
         existingHistory[id] = incoming

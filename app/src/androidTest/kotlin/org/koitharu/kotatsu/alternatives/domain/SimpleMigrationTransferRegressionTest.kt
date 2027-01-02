@@ -52,7 +52,7 @@ class SimpleMigrationTransferRegressionTest {
             val targetFirst = target.chapters.orEmpty().first { it.number == 1f }
             val sourceFirst = old.chapters.orEmpty().first { it.number == 1f }
             settings.setChapterReadOverrides(oldId, mapOf(sourceLast.id to true, sourceFirst.id to false))
-            db.getHistoryDao().insert(HistoryEntity(oldId, 1L, 2L, sourceLast.id, 7, 0.3f, 0.7f, 0L, 50))
+            db.getHistoryDao().insert(HistoryEntity(oldId, 1L, 2L, sourceLast.id, 7, 0.3f, 0.7f, 0L, 50, space = 0))
             db.getStatsDao().upsert(StatsEntity(oldId, startedAt = 40L, duration = 50L, pages = 6, chapters = 1))
             db.getTrackLogsDao().insert(TrackLogEntity(
                 id = 997401L, mangaId = oldId, chapters = "Chapter 45",
@@ -75,10 +75,10 @@ class SimpleMigrationTransferRegressionTest {
             assertEquals(1, db.getFavouritesDao().findAllRaw(newId).size)
             assertEquals("Preserve my manga note", notes.get(newId))
             assertNull(notes.get(oldId))
-            assertNull(db.getHistoryDao().find(newId))
+            assertNull(db.getHistoryDao().find(newId, 0))
             // Optional progress is retained exactly, but no longer listed as active History.
-            assertNull(db.getHistoryDao().find(oldId))
-            val retained = checkNotNull(db.getHistoryDao().findIncludingDeleted(oldId))
+            assertNull(db.getHistoryDao().find(oldId, 0))
+            val retained = checkNotNull(db.getHistoryDao().findIncludingDeleted(oldId, 0))
             assertEquals(sourceLast.id, retained.chapterId)
             assertEquals(7, retained.page)
             assertEquals(0.7f, retained.percent, 0f)
@@ -102,13 +102,13 @@ class SimpleMigrationTransferRegressionTest {
             assertTrue(db.getMangaDao().isMigrationEntryVisible(newId))
             // Routine History GC cannot purge untransferred progress from a preserved source.
             db.getHistoryDao().gc(Long.MAX_VALUE)
-            val afterGc = checkNotNull(db.getHistoryDao().findIncludingDeleted(oldId))
+            val afterGc = checkNotNull(db.getHistoryDao().findIncludingDeleted(oldId, 0))
             assertEquals(retained.chapterId, afterGc.chapterId)
             assertEquals(retained.page, afterGc.page)
             assertEquals(retained.percent, afterGc.percent, 0f)
             // Recovery remains possible using the existing History recovery operation.
-            db.getHistoryDao().recover(oldId)
-            assertEquals(sourceLast.id, db.getHistoryDao().find(oldId)?.chapterId)
+            db.getHistoryDao().recover(oldId, 0)
+            assertEquals(sourceLast.id, db.getHistoryDao().find(oldId, 0)?.chapterId)
         } finally {
             notes.set(oldId, null); notes.set(newId, null)
             settings.setChapterReadOverrides(oldId, emptyMap())
@@ -159,13 +159,13 @@ class SimpleMigrationTransferRegressionTest {
             seed(db, old, target, private = false)
             val source = old.chapters.orEmpty().first { it.number == 12f }
             val destination = target.chapters.orEmpty().first { it.number == 12f }
-            db.getHistoryDao().insert(HistoryEntity(old.id, 1L, 2L, source.id, 5, 0.2f, 0.7f, 0L, 35))
+            db.getHistoryDao().insert(HistoryEntity(old.id, 1L, 2L, source.id, 5, 0.2f, 0.7f, 0L, 35, space = 0))
             val result = transfer(db, settings, notes)(old, target)
             assertFalse(result)
             assertEquals(target.id, db.getMangaDao().preservedDestination(old.id))
             assertFalse(db.getMangaDao().isSimpleMigrationPreserved(old.id))
-            assertNull(db.getHistoryDao().find(old.id))
-            assertEquals(destination.id, db.getHistoryDao().find(target.id)?.chapterId)
+            assertNull(db.getHistoryDao().find(old.id, 0))
+            assertEquals(destination.id, db.getHistoryDao().find(target.id, 0)?.chapterId)
             assertTrue(db.getFavouritesDao().findAllRaw(old.id).isEmpty())
             assertEquals(1, db.getFavouritesDao().findAllRaw(target.id).size)
         } finally {
@@ -192,7 +192,7 @@ class SimpleMigrationTransferRegressionTest {
                 seed(first, partialOld, partialNew, private = false)
                 val unmappedChapter = checkNotNull(partialOld.chapters).last()
                 first.getHistoryDao().insert(HistoryEntity(
-                    partialOld.id, 1L, 2L, unmappedChapter.id, 5, 0.2f, 0.7f, 0L, 2,
+                    partialOld.id, 1L, 2L, unmappedChapter.id, 5, 0.2f, 0.7f, 0L, 2, space = 0,
                 ))
                 assertFalse(transfer(first, settings, notes)(fullOld, fullNew))
                 assertTrue(transfer(first, settings, notes)(partialOld, partialNew))
@@ -272,7 +272,7 @@ class SimpleMigrationTransferRegressionTest {
                 assertEquals(partialNew.id, reopened.getMangaDao().preservedDestination(partialOld.id))
                 assertEquals(fullNew.id, reopened.getMangaDao().preservedDestination(fullOld.id))
                 assertEquals(checkNotNull(partialOld.chapters).last().id,
-                    reopened.getHistoryDao().findIncludingDeleted(partialOld.id)?.chapterId)
+                    reopened.getHistoryDao().findIncludingDeleted(partialOld.id, 0)?.chapterId)
             } finally {
                 reopened.close()
             }
@@ -288,18 +288,18 @@ class SimpleMigrationTransferRegressionTest {
         val target = manga(997082L, "SIMPLE_NEW", 3)
         try {
             seed(db, old, target, private = false)
-            val source = HistoryEntity(old.id, 1, 2, old.chapters.orEmpty().first().id, 7, 0f, .5f, 0, 2)
+            val source = HistoryEntity(old.id, 1, 2, old.chapters.orEmpty().first().id, 7, 0f, .5f, 0, 2, space = 0)
             db.getHistoryDao().insert(source.copy(space = 1))
             val move = transfer(db, AppSettings(context), MangaNotesRepository(context))
             suspend fun rejected(owner: Int) {
                 assertTrue(runCatching { move(old, target) }.exceptionOrNull() is MigrateUseCase.SourceChangedException)
-                assertEquals(source.copy(space = owner), db.getHistoryDao().find(old.id))
-                assertNull(db.getHistoryDao().find(target.id))
+                assertEquals(source.copy(space = owner), db.getHistoryDao().find(old.id, owner))
+                assertNull(db.getHistoryDao().find(target.id, 0))
                 assertTrue(db.getFavouritesDao().findAllRaw(old.id).isNotEmpty())
                 assertTrue(db.getFavouritesDao().findAllRaw(target.id).isEmpty())
             }
             rejected(1)
-            db.getHistoryDao().updateSpace(old.id, 0)
+            db.openHelper.writableDatabase.execSQL("UPDATE history SET space=0 WHERE manga_id=${old.id} AND space=1")
             db.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
                 997801, 1, 0, "Private Set", "NAME", false, false, true, 0, 1,
             ))

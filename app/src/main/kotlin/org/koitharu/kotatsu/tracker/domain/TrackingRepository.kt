@@ -99,7 +99,7 @@ class TrackingRepository @Inject constructor(
 		id: Long, space: FavouriteSpace, authorized: () -> Boolean,
 		selection: TrackSelection? = null, readerChapter: Long? = null, details: Boolean = false,
 	): FeedRequest? = db.withTransaction {
-		val historyOwner = if (details) db.getHistoryDao().find(id)?.space else null
+		val historyOwner = if (details) db.getHistoryDao().find(id, space.dbValue)?.space else null
 		if (details && space == FavouriteSpace.PRIVATE && historyOwner != space.dbValue &&
 			db.getPrivateFavouritesDao().findCategoriesIds(id).isEmpty()) return@withTransaction null
 		val request = FeedRequest(id, space, db.getTracksDao().memberships(id), authorized, selection,
@@ -109,9 +109,9 @@ class TrackingRepository @Inject constructor(
 
 	internal suspend fun current(request: FeedRequest): Boolean = with(request) {
 		if (!authorized() || memberships != db.getTracksDao().memberships(id)) return false
-		if (details && db.getHistoryDao().find(id)?.space != historyOwner) return false
+		if (details && db.getHistoryDao().find(id, space.dbValue)?.space != historyOwner) return false
 		if (space == FavouriteSpace.NORMAL && !db.getTracksDao().canExport(id)) return false
-		if (readerChapter != null && db.getHistoryDao().find(id)?.let {
+		if (readerChapter != null && db.getHistoryDao().find(id, space.dbValue)?.let {
 				it.space == space.dbValue && it.chapterId == readerChapter
 			} != true) return false
 		selection == null || (selection.space == space && selected(id, selection, beforeWrite = true))
@@ -347,7 +347,7 @@ class TrackingRepository @Inject constructor(
 			if (hasNewChapters) {
 				tracks.setCounter(id, getNewChaptersCount(id, space) + updates.newChapters.size, space.dbValue)
 				if (!updates.manga.isLocal && !updates.manga.chapters.isNullOrEmpty() &&
-					db.getHistoryDao().find(id)?.space == space.dbValue) progressUpdateUseCase(updates.manga)
+					db.getHistoryDao().find(id, space.dbValue)?.space == space.dbValue) progressUpdateUseCase(updates.manga, space)
 			}
 			currentCoroutineContext().ensureActive()
 			if (!request.authorized()) throw CancellationException("Feed access expired")
@@ -511,7 +511,7 @@ internal suspend fun MangaDatabase.updateFeedReadState(ids: Set<Long>, read: Boo
 		val touchedIds = HashMap<Long, MutableSet<Long>>()
 		for (log in originalLogs) {
 			if (!historyByManga.containsKey(log.mangaId)) {
-				historyByManga[log.mangaId] = historyDao.findIncludingDeleted(log.mangaId)
+				historyByManga[log.mangaId] = historyDao.findIncludingDeleted(log.mangaId, space)
 				trackerByManga[log.mangaId] = tracksDao.find(log.mangaId)
 			}
 			touchedIds.getOrPut(log.mangaId) { LinkedHashSet() }.add(log.id)
@@ -543,7 +543,7 @@ internal suspend fun MangaDatabase.updateFeedReadState(ids: Set<Long>, read: Boo
 			action.checkAccess(this)
 			// A real Reader write after the Feed action takes precedence over a stale Undo.
 			val historyUnchanged = change.historyByManga.mapValues { (mangaId, snapshot) ->
-				historyDao.findIncludingDeleted(mangaId) == snapshot
+				historyDao.findIncludingDeleted(mangaId, space) == snapshot
 			}
 			val counterResetMangaIds = change.counterResets.mapTo(HashSet()) { it.priorTrack.mangaId }
 			val trackerUnchanged = change.trackerByManga.mapValues { (mangaId, snapshot) ->

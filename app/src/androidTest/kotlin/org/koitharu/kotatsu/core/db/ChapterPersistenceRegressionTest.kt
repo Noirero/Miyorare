@@ -462,8 +462,8 @@ class ChapterPersistenceRegressionTest {
 			assertEquals(100, repository.getNewChaptersCount(normal.id))
 			assertEquals(0, repository.getNewChaptersCount(privateManga.id))
 			assertEquals(100, repository.getNewChaptersCount(privateManga.id, FavouriteSpace.PRIVATE))
-			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
-			assertNull(database.getHistoryDao().findIncludingDeleted(privateManga.id))
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id, 0))
+			assertNull(database.getHistoryDao().findIncludingDeleted(privateManga.id, 1))
 
 			val normalRows = retained.filter { it.mangaId == normal.id }
 			val privateRows = retained.filter { it.mangaId == privateManga.id }
@@ -596,7 +596,7 @@ class ChapterPersistenceRegressionTest {
 			assertEquals(24, dao.count())
 			assertEquals(3, dao.observeUnreadCount().first())
 			assertEquals(4, database.getTracksDao().findNewChapters(normal.id))
-			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id, 0))
 
 			val undo = checkNotNull(database.updateFeedReadState(setOf(1L, 2L), read = true, FeedAction.Normal))
 			assertTrue(normalIds(20, safeUnread).isEmpty())
@@ -606,7 +606,7 @@ class ChapterPersistenceRegressionTest {
 			assertEquals(listOf(2L, 1L), normalIds(20, safeUnread))
 			assertEquals(4, database.getTracksDao().findNewChapters(normal.id))
 			assertEquals(3, dao.observeUnreadCount().first())
-			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id, 0))
 			assertEquals((101L..120L).reversed().toList(), normalIds(20, emptySet()))
 		} finally {
 			database.close()
@@ -967,7 +967,7 @@ class ChapterPersistenceRegressionTest {
 		val migrated = Room.databaseBuilder(context, MangaDatabase::class.java, MIGRATION_DB_NAME)
 			.addMigrations(*getDatabaseMigrations(context)).build()
 		try {
-			assertEquals(compatibilityHistory(), migrated.getHistoryDao().find(901L))
+			assertEquals(compatibilityHistory(), migrated.getHistoryDao().find(901L, 0))
 			assertNotNull(migrated.getMangaDao().find(901L))
             assertNull(migrated.getMangaDao().preservedDestination(901L))
 			assertEquals(fields(association), fields(checkNotNull(migrated.getScrobblingDao().find(association.scrobbler, 901L))))
@@ -1551,7 +1551,7 @@ class ChapterPersistenceRegressionTest {
 		}
 	}
 
-	private fun compatibilityHistory() = HistoryEntity(901L, 100L, 200L, 1L, 4, 0.25f, 0.5f, 0L, 3)
+	private fun compatibilityHistory() = HistoryEntity(901L, 100L, 200L, 1L, 4, 0.25f, 0.5f, 0L, 3, space = 0)
 
 	@Test
 	fun migration45To46BackfillsOnlyExistingChapterSnapshots() {

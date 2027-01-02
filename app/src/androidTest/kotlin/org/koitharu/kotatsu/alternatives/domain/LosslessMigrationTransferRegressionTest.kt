@@ -134,7 +134,7 @@ class LosslessMigrationTransferRegressionTest {
 					scroll = 0.5f,
 					percent = 0.7f,
 					deletedAt = 0L,
-					chaptersCount = 1,
+					chaptersCount = 1, space = 0,
 				),
 			)
 			database.getStatsDao().upsert(
@@ -202,8 +202,8 @@ class LosslessMigrationTransferRegressionTest {
 			assertTrue(preparedOverrides)
 			assertTrue(database.getBookmarksDao().findAll(oldId).isEmpty())
 			assertEquals(newChapter.id, database.getBookmarksDao().findAll(newId).single().chapterId)
-			assertNull(database.getHistoryDao().find(oldId))
-			assertEquals(newChapter.id, database.getHistoryDao().find(newId)?.chapterId)
+			assertNull(database.getHistoryDao().find(oldId, 0))
+			assertEquals(newChapter.id, database.getHistoryDao().find(newId, 0)?.chapterId)
 			assertTrue(database.getStatsDao().findAll(oldId).isEmpty())
 			assertEquals(50L, database.getStatsDao().findAll(newId).single().duration)
 			assertNull(database.getTracksDao().find(oldId))
@@ -249,7 +249,7 @@ class LosslessMigrationTransferRegressionTest {
             database.getHistoryDao().insert(
                 HistoryEntity(mangaId = oldId, createdAt = 1L, updatedAt = 2L,
                     chapterId = oldChapter.id, page = 3, scroll = 0.5f, percent = 0.4f,
-                    deletedAt = 0L, chaptersCount = 1),
+                    deletedAt = 0L, chaptersCount = 1, space = 0),
             )
             val transfer = LosslessMigrationTransfer(
                 database, settings, MangaNotesRepository(context), MangaReaderProfileStore(context),
@@ -261,8 +261,8 @@ class LosslessMigrationTransferRegressionTest {
             assertTrue(failure is LosslessMigrationConflictException)
             assertEquals(MigrationConflictReason.CHAPTER_MAPPING,
                 (failure as LosslessMigrationConflictException).reason)
-            assertEquals(oldChapter.id, database.getHistoryDao().find(oldId)?.chapterId)
-            assertNull(database.getHistoryDao().find(newId))
+            assertEquals(oldChapter.id, database.getHistoryDao().find(oldId, 0)?.chapterId)
+            assertNull(database.getHistoryDao().find(newId, 0))
         } finally {
             settings.setChapterReadOverrides(oldId, emptyMap())
             settings.setChapterReadOverrides(newId, emptyMap())
@@ -288,12 +288,12 @@ class LosslessMigrationTransferRegressionTest {
             database.getHistoryDao().insert(
                 HistoryEntity(mangaId = oldId, createdAt = 1L, updatedAt = 2L,
                     chapterId = oldChapter.id, page = 3, scroll = 0.5f, percent = 0.4f,
-                    deletedAt = 0L, chaptersCount = 1),
+                    deletedAt = 0L, chaptersCount = 1, space = 0),
             )
             database.getHistoryDao().insert(
                 HistoryEntity(mangaId = newId, createdAt = 4L, updatedAt = 5L,
                     chapterId = newChapter.id, page = 1, scroll = 0.1f, percent = 0.2f,
-                    deletedAt = 0L, chaptersCount = 1),
+                    deletedAt = 0L, chaptersCount = 1, space = 0),
             )
             val transfer = LosslessMigrationTransfer(
                 database, settings, MangaNotesRepository(context), MangaReaderProfileStore(context),
@@ -305,8 +305,8 @@ class LosslessMigrationTransferRegressionTest {
             assertTrue(failure is LosslessMigrationConflictException)
             assertEquals(MigrationConflictReason.DESTINATION_HISTORY,
                 (failure as LosslessMigrationConflictException).reason)
-            assertEquals(oldChapter.id, database.getHistoryDao().find(oldId)?.chapterId)
-            assertEquals(newChapter.id, database.getHistoryDao().find(newId)?.chapterId)
+            assertEquals(oldChapter.id, database.getHistoryDao().find(oldId, 0)?.chapterId)
+            assertEquals(newChapter.id, database.getHistoryDao().find(newId, 0)?.chapterId)
         } finally {
             settings.setChapterReadOverrides(oldId, emptyMap())
             settings.setChapterReadOverrides(newId, emptyMap())

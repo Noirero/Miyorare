@@ -1287,7 +1287,7 @@ class DeviceFilesTest {
 			assertEquals("interrupted after move", runCatching {
 				files.perform { paste(item, target, true) }
 			}.exceptionOrNull()?.message)
-			assertEquals(history, db.getHistoryDao().find(old.id))
+			assertEquals(history, db.getHistoryDao().find(old.id, 0))
 			val restarted = manager()
 			restarted.access()
 			assertFalse(restarted.pending())
@@ -1295,8 +1295,8 @@ class DeviceFilesTest {
 			assertEquals(target.path.longHashCode(), moved.id)
 			val newChapter = moved.chapters.single()
 			assertNotEquals(chapter.id, newChapter.id)
-			assertEquals(history.copy(mangaId = moved.id, chapterId = newChapter.id), db.getHistoryDao().find(moved.id))
-			assertNull(db.getHistoryDao().find(old.id))
+			assertEquals(history.copy(mangaId = moved.id, chapterId = newChapter.id), db.getHistoryDao().find(moved.id, 0))
+			assertNull(db.getHistoryDao().find(old.id, 0))
 			assertEquals(listOf(favourite.copy(mangaId = moved.id)), db.getFavouritesDao().findAllRaw(moved.id))
 			assertTrue(db.getFavouritesDao().findAllRaw(old.id).isEmpty())
 			assertEquals(listOf(progress.copy(mangaId = moved.id, url = newChapter.url)),
@@ -1332,7 +1332,7 @@ class DeviceFilesTest {
 			index.registerDownloadAlias(remoteId, before, source)
 			val owners = db.getFavouriteDownloadIndexDao()
 			owners.upsert(FavouriteDownloadIndexEntity(remoteId, normal, source.path))
-			val history = HistoryEntity(before, 10, 20, old.manga.chapters!!.single().id, 0, 0.5f, 0.5f, 0, 1)
+			val history = HistoryEntity(before, 10, 20, old.manga.chapters!!.single().id, 0, 0.5f, 0.5f, 0, 1, space = 0)
 			db.getHistoryDao().insert(history)
 			val files = manager()
 			val item = files.access().item(source)
@@ -1343,9 +1343,9 @@ class DeviceFilesTest {
 			assertEquals(target, moved.file)
 			assertEquals(after, index.fileAliases().getValue(remoteId).localMangaId)
 			assertEquals(target.path, owners.findEntry(normal, remoteId)?.path)
-			assertNull(db.getHistoryDao().find(before))
+			assertNull(db.getHistoryDao().find(before, 0))
 			assertEquals(history.copy(mangaId = after, chapterId = moved.manga.chapters!!.single().id),
-				db.getHistoryDao().find(after))
+				db.getHistoryDao().find(after, 0))
 		} finally {
 			index.delete(before)
 			index.delete(after)
@@ -1362,7 +1362,7 @@ class DeviceFilesTest {
 		try {
 			library.addRoot(uri)
 			val book = library.state.value.books.single { it.rootUri == uri.toString() }
-			val history = HistoryEntity(book.id, 10, 20, book.chapters.single().id + 1, 1, 0f, 0.2f, 0, 1)
+			val history = HistoryEntity(book.id, 10, 20, book.chapters.single().id + 1, 1, 0f, 0.2f, 0, 1, space = 0)
 			val favourite = FavouriteEntity(book.id, category, 4, false, 10, 0)
 			db.getHistoryDao().insert(history)
 			db.getFavouritesDao().insert(favourite)
@@ -1371,9 +1371,9 @@ class DeviceFilesTest {
 			files.perform { paste(item, target, true) }
 			assertFalse(source.exists())
 			assertTrue(target.exists())
-			assertEquals(history, db.getHistoryDao().find(book.id))
+			assertEquals(history, db.getHistoryDao().find(book.id, 0))
 			assertEquals(listOf(favourite), db.getFavouritesDao().findAllRaw(book.id))
-			assertNull(db.getHistoryDao().find(target.path.longHashCode()))
+			assertNull(db.getHistoryDao().find(target.path.longHashCode(), 0))
 			assertTrue(db.getFavouritesDao().findAllRaw(target.path.longHashCode()).isEmpty())
 		} finally {
 			library.removeRoot(uri.toString())
@@ -1404,10 +1404,10 @@ class DeviceFilesTest {
 			assertTrue(access.list(dir, "secret").isEmpty())
 			assertTrue(runCatching { files.perform { paste(selected, target, true) } }.exceptionOrNull() is IllegalStateException)
 			assertTrue(source.exists() && !target.exists() && !files.pending())
-			assertEquals(history, db.getHistoryDao().find(old.id))
+			assertEquals(history, db.getHistoryDao().find(old.id, privateSpace))
 			assertEquals(listOf(member), db.getPrivateFavouritesDao().findAllRaw(old.id))
 			assertTrue(db.getFavouritesDao().findAllRaw(target.path.longHashCode()).isEmpty())
-			assertNull(db.getHistoryDao().find(target.path.longHashCode()))
+			assertNull(db.getHistoryDao().find(target.path.longHashCode(), privateSpace))
 		} finally {
 			library.removeRoot(uri.toString())
 			db.getFavouriteCategoriesDao().delete(category)

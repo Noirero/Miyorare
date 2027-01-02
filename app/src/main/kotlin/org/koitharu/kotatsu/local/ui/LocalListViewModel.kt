@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
@@ -163,7 +164,7 @@ class LocalListViewModel @Inject constructor(
 	fun setLocalListMode(mode: ListMode) { settings.listMode = mode }
 	fun resume(manga: Manga) {
 		launchJob(Dispatchers.IO) {
-			val history = db.getHistoryDao().find(manga.id) ?: return@launchJob
+			val history = db.getHistoryDao().find(manga.id, FavouriteSpace.NORMAL.dbValue) ?: return@launchJob
 			val book = library.book(manga.id) ?: return@launchJob
 			// A removed chapter must go through Reader's existing recovery, never a guessed file route.
 			val state = history.takeIf { h -> book.chapters.any { it.id == h.chapterId } }
@@ -283,7 +284,7 @@ class LocalListViewModel @Inject constructor(
 
 	private suspend fun buildContent(snapshot: LocalLibrarySnapshot, mode: ListMode, query: String?, type: LocalContentType?): LocalPages {
 		val ids = snapshot.books.map { it.id }
-		val histories = ids.chunked(500).flatMap { db.getHistoryDao().findByIds(it) }.associateBy { it.mangaId }
+		val histories = ids.chunked(500).flatMap { db.getHistoryDao().findByIds(it, FavouriteSpace.NORMAL.dbValue) }.associateBy { it.mangaId }
 		val summary = ArrayList<ListModel>()
 		summary += SmartLocalSummaryModel(
 			folderCount = snapshot.roots.size,
