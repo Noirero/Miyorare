@@ -888,4 +888,6 @@
     <string name="favourites_shelf_save_failed">Filter rak gagal disimpan. Filter sebelumnya tetap aktif.</string>
 	<string name="bookmark_migration_blocked">Migrasi dihentikan. Buka kembali judul di ruang asal, lalu periksa bab yang hilang atau bookmark yang bertabrakan.</string>
 	<string name="bookmark_migration_unscoped">Beberapa judul tetap di tempat semula karena ruang bacanya tidak dapat dipastikan.</string>
+	<string name="note_space_expired">Buka kembali judul di ruang bacanya sebelum menyunting catatan.</string>
+	<string name="note_migration_blocked">Migrasi dihentikan karena ada catatan yang tidak dapat dicocokkan dengan tujuan secara aman.</string>
 </resources>

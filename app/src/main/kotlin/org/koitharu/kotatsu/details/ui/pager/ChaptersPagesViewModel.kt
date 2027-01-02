@@ -122,7 +122,7 @@ abstract class ChaptersPagesViewModel(
 		val mangaId = mangaDetails.value?.id ?: return
 		chapterPersonalLoadJob?.cancel()
 		chapterPersonalLoadJob = launchJob {
-			val metadata = chapterPersonalRepository.get(mangaId, item.personalKey)
+			val metadata = chapterPersonalRepository.get(mangaId, item.personalKey, bookmarkAccess)
 			if (mangaDetails.value?.id != mangaId) return@launchJob
 			chapterPersonalMangaId = mangaId
 			chapterPersonalEditor.value = item.copy(personalMetadata = metadata)
@@ -145,7 +145,7 @@ abstract class ChaptersPagesViewModel(
 		isSavingChapterPersonal.value = true
 		launchJob {
 			try {
-				chapterPersonalRepository.set(manga, item.personalKey, rating, note)
+				chapterPersonalRepository.set(manga, item.personalKey, rating, note, bookmarkAccess)
 				chapterPersonalEditor.value = null
 				chapterPersonalMangaId = null
 			} finally {
@@ -350,7 +350,7 @@ abstract class ChaptersPagesViewModel(
 
 	private val chapterPersonalMetadata = mangaDetails.map { it?.id }.distinctUntilChanged()
 		.flatMapLatest { id ->
-			if (id != null) chapterPersonalRepository.observe(id)
+			if (id != null) chapterPersonalRepository.observe(id, bookmarkAccess)
 			else flowOf(emptyMap())
 		}.withErrorHandling()
 

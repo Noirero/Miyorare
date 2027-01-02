@@ -17,6 +17,7 @@ internal suspend fun migrateChapterPersonalCompatibility(
 	oldManga: Manga,
 	newManga: Manga,
 	chapterIds: Map<Long, Long>,
+	moveNotes: Boolean = true,
 ) {
 	if (oldManga.id == newManga.id) return
 	val dao = database.getChapterPersonalDao()
@@ -30,7 +31,7 @@ internal suspend fun migrateChapterPersonalCompatibility(
 			oldChapters = oldManga.chapters.orEmpty(),
 			newChapters = newManga.chapters.orEmpty(),
 			chapterIds = chapterIds,
-			sourceEntries = sourceEntries,
+			sourceEntries = if (moveNotes) sourceEntries else sourceEntries.map { it.copy(note = null) },
 			targetEntries = targetEntries,
 		)
 	) {
@@ -39,7 +40,8 @@ internal suspend fun migrateChapterPersonalCompatibility(
 	// Match bookmark compatibility semantics: once source replacement commits, metadata that could
 	// not be mapped no longer owns/pins the obsolete manga identity.
 	for (entry in sourceEntries) {
-		dao.delete(oldManga.id, entry.source, entry.url)
+		if (!moveNotes && entry.note != null) dao.upsert(entry.copy(rating = null))
+		else dao.delete(oldManga.id, entry.source, entry.url)
 	}
 }
 

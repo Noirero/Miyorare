@@ -117,7 +117,8 @@ class MigrateUseCase @Inject constructor(
 			// while keeping source copies intact. Every preparation is covered by the same rollback boundary,
 			// so a later preparation failure cannot leave a half-owned destination copy behind.
 			preparedReaderProfile = mangaReaderProfileStore.prepareMove(oldDetails.id, newDetails.id)
-			preparedNote = mangaNotesRepository.prepareMove(oldDetails.id, newDetails.id)
+			preparedNote = origin.space == FavouriteSpace.NORMAL &&
+				mangaNotesRepository.prepareMove(oldDetails.id, newDetails.id)
 			preparedReadOverrides = losslessPlan?.let(losslessMigrationTransfer::prepareReadOverrides)
 				?: losslessMigrationTransfer.writeReadOverrides(newDetails.id, compatibleOverrides)
 			if (preparedReadOverrides || !losslessPlan?.readOverrides.isNullOrEmpty()) {
@@ -162,6 +163,7 @@ class MigrateUseCase @Inject constructor(
 					if (key.second > 0f) old.id to target.id else null
 				}.toMap()
 				database.getBookmarksDao().moveBookmarks(oldDetails.id, newDetails.id, origin, unambiguous)
+				database.moveScopedNotes(oldDetails, newDetails, unambiguous, origin)
 				val favoritesDao = database.getFavouritesDao()
 				val privateFavoritesDao = database.getPrivateFavouritesDao()
 				val oldFavourites = favoritesDao.findAllRaw(oldDetails.id)
@@ -209,6 +211,7 @@ class MigrateUseCase @Inject constructor(
 					oldManga = oldDetails,
 					newManga = newDetails,
 					chapterIds = mapChapterIds(oldDetails, newDetails),
+					moveNotes = origin.space == FavouriteSpace.NORMAL,
 				)
 
 				val historyDao = database.getHistoryDao()
@@ -280,7 +283,7 @@ class MigrateUseCase @Inject constructor(
 		// Notes/Profile/read/download-identity state. A crash during cleanup can leave a duplicate source
 		// copy, but not a missing destination copy; a later retry may safely finish that cleanup.
 		mangaReaderProfileStore.finishPreparedMove(oldDetails.id, newDetails.id)
-		mangaNotesRepository.finishPreparedMove(oldDetails.id, newDetails.id)
+		if (origin.space == FavouriteSpace.NORMAL) mangaNotesRepository.finishPreparedMove(oldDetails.id, newDetails.id)
 		losslessPlan?.let {
 			losslessMigrationTransfer.finishReadOverrides(it)
 			chapterReadOverridesMigrationStore.persistCurrent(oldDetails.id)

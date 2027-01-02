@@ -28,6 +28,40 @@ class MangaDatabaseTest {
 	private val migrations = getDatabaseMigrations(context)
 
 	@Test
+	fun v62UpgradePreservesLegacyChapterNoteAndRatingWithoutCreatingPrivateRows() = runTest {
+		val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "notes-test").toFile()
+		val file = dir.resolve("kotatsu-db")
+		val agent = agentFor(dir)
+		fun open() = Room.databaseBuilder(context, MangaDatabase::class.java, file.path)
+			.addMigrations(*getDatabaseMigrations(agent)).build()
+		val text = "مرحبا 🌱\nRead later"
+		try {
+			val fixture = open()
+			try {
+				val sql = fixture.openHelper.writableDatabase
+				sql.execSQL("DROP TABLE reading_notes")
+				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (1,'Book','u','u',0,0,'','x')")
+				sql.execSQL("INSERT INTO chapter_personal(manga_id,source,url,rating,note) VALUES (1,'x','/1',4,?)", arrayOf(text))
+				sql.execSQL("DROP TABLE room_master_table")
+				sql.version = 62
+			} finally { fixture.close() }
+			repeat(2) {
+				val db = open()
+				try {
+					val sql = db.openHelper.writableDatabase
+					assertEquals(DATABASE_VERSION, sql.version)
+					migrations.last().migrate(sql)
+					val legacy = db.getChapterPersonalDao().find(1, "x", "/1")
+					assertEquals(text, legacy?.note)
+					assertEquals(4, legacy?.rating)
+					assertEquals(0, db.getReadingNotesDao().count(1))
+				} finally { db.close() }
+			}
+			assertTrue(dir.listFiles().orEmpty().any { it.name.startsWith("pre-notes-") && it.resolve("verified").isFile })
+		} finally { dir.deleteRecursively() }
+	}
+
+	@Test
 	fun v61BookmarkUpgradeRetriesAfterIndexFailureWithLabelsAndRowOrderIntact() = runTest {
 		val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "bookmark-test").toFile()
 		val file = dir.resolve("kotatsu-db")
@@ -71,7 +105,8 @@ class MangaDatabaseTest {
 			val db = open()
 			try {
 				val sql = db.openHelper.writableDatabase
-				assertEquals(62, sql.version)
+				assertEquals(DATABASE_VERSION, sql.version)
+				migrations.single { it.startVersion == 61 }.migrate(sql)
 				migrations.last().migrate(sql)
 				val dao = db.getBookmarksDao()
 				assertEquals(0, dao.count(1))
@@ -182,8 +217,9 @@ class MangaDatabaseTest {
 					val db = open()
 					try {
 						val sql = db.openHelper.writableDatabase
-						assertEquals(62, sql.version)
+						assertEquals(DATABASE_VERSION, sql.version)
 						migrations.single { it.startVersion == 60 }.migrate(sql)
+						migrations.single { it.startVersion == 61 }.migrate(sql)
 						migrations.last().migrate(sql)
 						val bookmarks = db.getBookmarksDao()
 						assertEquals(6, bookmarks.count(0))

@@ -86,6 +86,7 @@ class FavouritesContainerViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
+	private val noteAccess = searchMatcher.access(favouriteSpace)
 
 	val categoryNavigationMode = navigation.mode(favouriteSpace)
 	val deletedCategoryIds = favouritesRepository.observeDeletedCategoryIds(favouriteSpace)
@@ -296,7 +297,7 @@ class FavouritesContainerViewModel @Inject constructor(
 				.map { BadgeGroup(it.id, it.title, it.memberIds, it.categoryIds) }
 		} else emptyList()
 		val matching = if (query.isBlank()) null else searchMatcher.matchingIds(
-			searchRepository.getEntries(favouriteSpace), query,
+			searchRepository.getEntries(favouriteSpace), query, noteAccess,
 		)
 		val sourceVisibility = HashMap<String, Boolean>()
 		val isPrivate = favouriteSpace == FavouriteSpace.PRIVATE
@@ -364,7 +365,7 @@ class FavouritesContainerViewModel @Inject constructor(
 
 	private suspend fun calculateLocalCount(request: CountRequest): Int {
 		val visible = request.state.localManga.visibleLocalItems(request.shelf, request.hideNsfw)
-		return if (request.query.isBlank()) visible.size else searchMatcher.filter(visible, request.query).size
+		return if (request.query.isBlank()) visible.size else searchMatcher.filter(visible, request.query, noteAccess).size
 	}
 
 	private fun List<FavouriteCategory>.toUi(
@@ -429,7 +430,7 @@ class FavouritesContainerViewModel @Inject constructor(
 		val excluded = request.excludedMembers(favouriteSpace)
 		val entries = favouritesRepository.getDownloadedEntries(favouriteSpace, request.downloadedFilters)
 			.filter { it.mangaId !in excluded && MangaSource(it.source).isNovelSource == wantNovel }
-		return if (query.isBlank()) entries.size else searchMatcher.matchingIds(entries, query).size
+		return if (query.isBlank()) entries.size else searchMatcher.matchingIds(entries, query, noteAccess).size
 	}
 
 	fun hide(categoryId: Long) {

@@ -169,6 +169,7 @@ class FavouritesListViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
+	private val noteAccess = searchMatcher.access(favouriteSpace)
 	private val isContextSearch = savedStateHandle.contains(FavouriteContextSearch.EXTRA) ||
 		savedStateHandle.get<Boolean>(FavouriteContextSearch.REQUESTED) == true
 	internal val transferType get() = shelfType.value
@@ -469,7 +470,7 @@ class FavouritesListViewModel @Inject constructor(
 		val (display, currentCardEnrichment) = displayAndCardEnrichment
 		if (scanState != null && display.type == FavouriteContentType.MANGA) {
 			append.finish()
-			val scanned = searchMatcher.filter(scanState.mangas, display.query)
+			val scanned = searchMatcher.filter(scanState.mangas, display.query, noteAccess)
 			val enrichmentKey = cardEnrichmentKey(
 				display = display,
 				manga = scanned,
@@ -831,7 +832,7 @@ class FavouritesListViewModel @Inject constructor(
 		if (isContextSearchExpired) return@withContext emptySet()
 		val scope = selectionContext.first()
 		val ids = if (scope.scan != null) {
-			searchMatcher.filter(scope.scan.mangas, scope.query).mapTo(LinkedHashSet()) { it.id }
+			searchMatcher.filter(scope.scan.mangas, scope.query, noteAccess).mapTo(LinkedHashSet()) { it.id }
 		} else {
 			querySelectableIds(scope)
 		}
@@ -856,7 +857,7 @@ class FavouritesListViewModel @Inject constructor(
 		if (usesIndexedDownloadedShelf) {
 			val entries = repository.getDownloadedEntries(favouriteSpace, filters)
 				.filter { it.mangaId !in excluded && scope.type.includes(MangaSource(it.source).isNovelSource) }
-			return searchMatcher.matchingIds(entries, scope.query)
+			return searchMatcher.matchingIds(entries, scope.query, noteAccess)
 		}
 		val order = sortOrder.filterNotNull().first()
 		val queryFilters = scopeDownloadStatusFilters(filters)
@@ -1035,7 +1036,7 @@ class FavouritesListViewModel @Inject constructor(
 		groups: List<LibraryGroup>,
 		fromBottom: Boolean = false,
 	): List<Manga> {
-		val searched = searchMatcher.filter(items, query)
+		val searched = searchMatcher.filter(items, query, noteAccess)
 		if (query.isBlank() || groups.isEmpty()) return searched
 		if (fromBottom) {
 			val matches = searched.mapTo(HashSet()) { it.id }

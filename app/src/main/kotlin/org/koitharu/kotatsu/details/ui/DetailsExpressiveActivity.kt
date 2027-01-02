@@ -31,6 +31,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.room.withTransaction
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
 import com.google.android.material.snackbar.Snackbar
@@ -237,7 +238,7 @@ class DetailsExpressiveActivity :
 			}
 		}
 		super.onCreate(savedInstanceState)
-		// Schedule the fresh lookup before loadNote() initializes the ViewModel or the view is inflated.
+		// Schedule the fresh lookup before opening the note or inflating the view.
 		val membershipState = privateContentStateFlow
 		if (savedInstanceState == null && viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
 			applyNavigationTransition(opening = true)
@@ -251,7 +252,16 @@ class DetailsExpressiveActivity :
 		if (settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN) {
 			visualEffectPreferences.level.observe(this, ::applyModernDetailsBackground)
 		}
-		mangaNote.value = loadNote()
+		val noteSpace = viewModel.migrationSpace
+		if (noteSpace == FavouriteSpace.NORMAL) {
+			mangaNote.value = loadNote()
+		} else if (noteSpace == FavouriteSpace.PRIVATE) {
+			val access = viewModel.bookmarkAccess
+			lifecycleScope.launch {
+				access.observe(database.getReadingNotesDao().observeTitle(viewModel.mangaId, access.id), null)
+					.collect { mangaNote.value = it?.text }
+			}
+		}
 		val styleState = setupContent(membershipState)
 		setupSwipeRefresh()
 
@@ -889,7 +899,24 @@ class DetailsExpressiveActivity :
 		?.takeIf { it.isNotEmpty() }
 
 	private fun saveNote(value: String?) {
+		val space = viewModel.migrationSpace
+		if (space == null) {
+			Toast.makeText(this, R.string.note_space_expired, Toast.LENGTH_SHORT).show()
+			return
+		}
 		val note = value?.trim()?.takeIf { it.isNotEmpty() }
+		if (space == FavouriteSpace.PRIVATE) {
+			val access = viewModel.bookmarkAccess
+			val id = viewModel.mangaId
+			lifecycleScope.launch {
+				database.withTransaction {
+					access.checkActive()
+					database.getReadingNotesDao().edit(id, "", "", access.id, note)
+					access.checkActive()
+				}
+			}
+			return
+		}
 		notesPreferences.edit().apply {
 			if (note == null) remove(viewModel.mangaId.toString()) else putString(viewModel.mangaId.toString(), note)
 		}.apply()
@@ -925,6 +952,10 @@ class DetailsExpressiveActivity :
 	}
 
 	private fun showNoteDialog() {
+		if (viewModel.migrationSpace == null) {
+			Toast.makeText(this, R.string.note_space_expired, Toast.LENGTH_SHORT).show()
+			return
+		}
 		val input = EditText(this).apply {
 			setText(mangaNote.value.orEmpty())
 			setSelection(text.length)
