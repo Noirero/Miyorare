@@ -39,6 +39,14 @@ class MangaDatabaseTest {
 				val fixture = open()
 				try {
 					val sql = fixture.openHelper.writableDatabase
+					sql.execSQL("DROP TABLE bookmark_deletions")
+					sql.execSQL("DROP TABLE bookmarks")
+					sql.execSQL("""CREATE TABLE bookmarks(manga_id INTEGER NOT NULL, page_id INTEGER NOT NULL,
+						chapter_id INTEGER NOT NULL, page INTEGER NOT NULL, scroll INTEGER NOT NULL, image TEXT NOT NULL,
+						created_at INTEGER NOT NULL, percent REAL NOT NULL, note TEXT, origin TEXT NOT NULL DEFAULT 'READER',
+						PRIMARY KEY(manga_id,page_id), FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
+					sql.execSQL("CREATE INDEX index_bookmarks_manga_id ON bookmarks(manga_id)")
+					sql.execSQL("CREATE INDEX index_bookmarks_page_id ON bookmarks(page_id)")
 					sql.execSQL("DROP TABLE stats")
 					sql.execSQL("DROP TABLE history")
 					val owner = if (version == 60) ", space INTEGER NOT NULL DEFAULT 0" else ""
@@ -67,6 +75,7 @@ class MangaDatabaseTest {
 							else -> ",0"
 						}
 						sql.execSQL("INSERT INTO history VALUES ($id,1,${id * 10},42,7,0.25,0.5,0,10$suffix)")
+						sql.execSQL("INSERT INTO bookmarks VALUES ($id,88,42,7,321,'image',10,0.5,'🌿 نص & <$id>', 'READER')")
 						sql.execSQL("INSERT INTO stats VALUES ($id,1,50,6,2,${if (id == 2) 0 else 1})")
 					}
 					if (version == 50) {
@@ -114,8 +123,17 @@ class MangaDatabaseTest {
 					val db = open()
 					try {
 						val sql = db.openHelper.writableDatabase
-						assertEquals(61, sql.version)
+						assertEquals(62, sql.version)
+						migrations.single { it.startVersion == 60 }.migrate(sql)
 						migrations.last().migrate(sql)
+						val bookmarks = db.getBookmarksDao()
+						assertEquals(6, bookmarks.count(0))
+						assertEquals(0, bookmarks.count(1))
+						for (id in 1L..6L) {
+							assertEquals(org.koitharu.kotatsu.bookmarks.data.BookmarkEntity(
+								id, 88, 42, 7, 321, "image", 10, .5f, "🌿 نص & <$id>", space = 0,
+							), bookmarks.findAll(id, 0).single())
+						}
 						val dao = db.getHistoryDao()
 						val normal = if (version == 50) listOf(6L, 5L, 4L, 3L, 2L, 1L) else listOf(5L, 4L, 3L, 1L)
 						assertEquals(normal, dao.findAll(0, 10, 0).map { it.history.mangaId })

@@ -225,16 +225,16 @@ class SimpleMigrationTransfer @Inject constructor(
         }
 
         val bookmarks = database.getBookmarksDao()
-        val destinationBookmarks = bookmarks.findAll(newId).associateBy { it.pageId }
-        for (source in bookmarks.findAll(oldId)) {
+        val destinationBookmarks = bookmarks.findAll(newId, FavouriteSpace.NORMAL.dbValue)
+        for (source in bookmarks.findAll(oldId, FavouriteSpace.NORMAL.dbValue)) {
             val targetChapter = targets[source.chapterId]
             if (targetChapter == null) {
                 preserved = true
                 continue
             }
             val migrated = source.copy(mangaId = newId, chapterId = targetChapter.id)
-            val existing = destinationBookmarks[migrated.pageId]
-            if (existing == null) bookmarks.upsert(listOf(migrated))
+            val existing = destinationBookmarks.firstOrNull { it.sameLocation(migrated) }
+            if (existing == null) bookmarks.insertNew(migrated)
             else if (existing != migrated) preserved = true
         }
 

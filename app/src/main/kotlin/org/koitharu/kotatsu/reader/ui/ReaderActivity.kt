@@ -802,6 +802,7 @@ class ReaderActivity :
     }
 
     override fun onBookmarkSelected(bookmark: Bookmark): Boolean {
+        if (bookmark.access !== viewModel.bookmarkAccess || !bookmark.access.valid()) return true
         val reader = readerManager.currentReader
         return if (bookmark.epubHighlight != null || (readerManager.isEpub && displayedPdf == null)) {
             val target = ReaderState.fromBookmark(bookmark)

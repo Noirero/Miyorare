@@ -1511,7 +1511,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		highlightMangaId = manga.id
 		highlightsJob?.cancel()
 		highlightsJob = viewLifecycleOwner.lifecycleScope.launch {
-			bookmarksRepository.observeBookmarks(manga).collect { bookmarks ->
+			bookmarksRepository.observeBookmarks(manga, viewModel.bookmarkAccess).collect { bookmarks ->
 				highlights = bookmarks.filter { it.epubHighlight != null }
 				verticalView?.adapter?.notifyDataSetChanged()
 				pagerView?.adapter?.notifyDataSetChanged()
@@ -2324,6 +2324,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val sourceStart = selection.start.coerceIn(0, source.length)
 		val sourceEnd = selection.end.coerceIn(sourceStart, source.length)
 		val bookmark = Bookmark(
+			access = viewModel.bookmarkAccess,
 			manga = manga,
 			pageId = UUID.randomUUID().leastSignificantBits and Long.MAX_VALUE,
 			chapterId = chapter.id,
@@ -2348,7 +2349,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun removeHighlight(bookmarkId: Long) {
-		viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) { bookmarksRepository.removeBookmarks(setOf(bookmarkId)) }
+		val mark = highlights.singleOrNull { it.pageId == bookmarkId } ?: return
+		viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) { bookmarksRepository.removeBookmarks(listOf(mark)) }
 	}
 
 	private fun installHighlightTapHandler(textView: TextView) {

@@ -23,6 +23,9 @@ class PrivateFavouritesSession @Inject constructor(
 	private val mutableUnlocked = MutableStateFlow(security.protection == PrivateFavouritesProtection.NONE)
 	val isUnlocked = mutableUnlocked.asStateFlow()
 	private val generation = MutableStateFlow(0L)
+	// Saved migration intents cannot resume across a lock or process death.
+	@Volatile internal var migrationSession = java.util.UUID.randomUUID().toString()
+		private set
 
 	/** Unlock and first setup start while locked. Never accept a result from an older challenge. */
 	internal inner class Challenge {
@@ -62,6 +65,7 @@ class PrivateFavouritesSession @Inject constructor(
 
 	fun lock() {
 		mutableUnlocked.value = false
+		migrationSession = java.util.UUID.randomUUID().toString()
 		generation.value++
 	}
 

@@ -622,7 +622,7 @@ class LocalBackupIdentityTest {
 	// manga_notes from applyBatchUiState only after its Room batch transaction returns.
 	private fun reportingManager(context: Context) = MihonBackupManager(
 		context, database, appSettings, mihonExtensionManager, mihonExtensionLoader,
-		extensionStoreRegistry, favouriteContentTypeStore,
+		extensionStoreRegistry, favouriteContentTypeStore, sessions.get(),
 	)
 
 	@Test
@@ -1191,7 +1191,7 @@ class LocalBackupIdentityTest {
 			}
 			if (id == historyOnly) {
 				database.getChapterProgressDao().upsert(ChapterProgressEntity(id, owner.source, "/c/$id", 0, 7, 0, 14))
-				database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, id, 7, 0, "/image/$id", 1, 0.5f, "Fixture mark")))
+				database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, id, 7, 0, "/image/$id", 1, 0.5f, "Fixture mark", space = 0)))
 			}
 		}
 		history.delete(deleted, 1)
@@ -1327,7 +1327,7 @@ class LocalBackupIdentityTest {
 				ChapterEntity(chapter, id, "Chapter$id", 1f, 0, "/chapter/$id", null, 1, null, owner.source, 0),
 			))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "Override$id", null, null))
-			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, chapter, 1, 0, "/image/$id", 1, 0f, "Note$id")))
+			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, chapter, 1, 0, "/image/$id", 1, 0f, "Note$id", space = 0)))
 			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, owner.source, "/chapter/$id", 5, "Rating$id"))
 			database.getTracksDao().upsert(TrackEntity(id, chapter, 1, 1, 1, 0, null, feedSpace = 0))
 			database.getTrackLogsDao().insert(TrackLogEntity(mangaId = id, chapters = "Feed$id", createdAt = 1, isUnread = true, space = 0))
@@ -1366,7 +1366,7 @@ class LocalBackupIdentityTest {
 		val titles = ids.map { id ->
 			val owner = manga(id, "Fixture$id", "/fixture/$id")
 			database.getMangaDao().upsert(owner)
-			database.getBookmarksDao().insert(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "old"))
+			database.getBookmarksDao().insert(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "old", space = 0))
 			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, owner.source, "/c", 1, "old"))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "old", null, null))
 			MangaBackup(checkNotNull(database.getMangaDao().find(id)))
@@ -1381,7 +1381,7 @@ class LocalBackupIdentityTest {
 			val id = title.id
 			if (id == ids.first()) database.getFavouritesDao().upsert(FavouriteEntity(id, normal, 1, false, 1, 0))
 			database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(id, hidden, 1, false, 1, 0))
-			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "keep")))
+			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "keep", space = 0)))
 			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, title.source, "/c", 5, "keep"))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "keep", null, null))
 		}
@@ -1395,7 +1395,7 @@ class LocalBackupIdentityTest {
 		drive.applyToDatabase(stale, true, setOf(SyncContent.BOOKMARKS, SyncContent.CUSTOM_COVERS), onSkip = { skipped = true })
 		assertTrue(skipped)
 		for (title in titles) {
-			assertEquals("keep", database.getBookmarksDao().findAll(title.id).single().note)
+			assertEquals("keep", database.getBookmarksDao().findAll(title.id, 0).single().note)
 			assertEquals("keep", database.getPreferencesDao().find(title.id)?.titleOverride)
 			assertEquals(ChapterPersonalEntity(title.id, title.source, "/c", 5, "keep"),
 				database.getChapterPersonalDao().findAll(listOf(title.id)).single())
@@ -1923,7 +1923,7 @@ class LocalBackupIdentityTest {
 		val settings = AppSettings(isolated)
 		val registry = ExtensionStoreRegistry(isolated, settings)
 		val backupManager = MihonBackupManager(
-			isolated, database, settings, mihonExtensionManager, mihonExtensionLoader, registry, favouriteContentTypeStore,
+			isolated, database, settings, mihonExtensionManager, mihonExtensionLoader, registry, favouriteContentTypeStore, sessions.get(),
 		)
 		val prefs = isolated.defaultPreferences
 		val key = AppSettings.KEY_AUTO_UPDATE_EXTENSIONS
@@ -2895,8 +2895,7 @@ class LocalBackupIdentityTest {
 					imageUrl = "https://fixture.example/page/7",
 					createdAt = 300L,
 					percent = 0.25f,
-					note = "keep-me",
-				),
+					note = "keep-me", space = 0),
 			),
 		)
 
@@ -3003,7 +3002,7 @@ class LocalBackupIdentityTest {
 			val restoredChapters = database.getChaptersDao().findAll(primary.id)
 			assertEquals(1, restoredChapters.size)
 			assertEquals(chapter.chapterId, restoredChapters.single().chapterId)
-			val restoredBookmarks = database.getBookmarksDao().findAll(primary.id)
+			val restoredBookmarks = database.getBookmarksDao().findAll(primary.id, 0)
 			assertEquals(1, restoredBookmarks.size)
 			assertEquals("keep-me", restoredBookmarks.single().note)
 
@@ -3033,7 +3032,7 @@ class LocalBackupIdentityTest {
 			)
 			assertEquals(601, database.getFavouritesDao().findAll(restoredNormal.categoryId.toLong()).size)
 			assertEquals(1, database.getChaptersDao().findAll(primary.id).size)
-			assertEquals(1, database.getBookmarksDao().findAll(primary.id).size)
+			assertEquals(1, database.getBookmarksDao().findAll(primary.id, 0).size)
 			assertEquals(
 				listOf(restoredPrivateCategory.categoryId.toLong()),
 				database.getPrivateFavouritesDao().findCategoriesIds(privateManga.id),

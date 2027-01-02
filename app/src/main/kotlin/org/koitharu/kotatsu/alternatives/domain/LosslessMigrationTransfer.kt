@@ -148,22 +148,22 @@ class LosslessMigrationTransfer @Inject constructor(
 		val migratedScrobblers = migrateScrobblingRows(oldId, newId)
 
 		val bookmarksDao = database.getBookmarksDao()
-		val oldBookmarks = bookmarksDao.findAll(oldId)
-		val targetBookmarks = bookmarksDao.findAll(newId).associateBy { it.pageId }
+		val oldBookmarks = bookmarksDao.findAll(oldId, FavouriteSpace.NORMAL.dbValue)
+		val targetBookmarks = bookmarksDao.findAll(newId, FavouriteSpace.NORMAL.dbValue).associateBy { it.pageId }
 		val migratedBookmarks = oldBookmarks.map { source ->
 			val migrated = source.copy(
 				mangaId = newId,
 				chapterId = mappedChapterId(plan.chapterTargets, source.chapterId, "bookmark"),
 			)
-			targetBookmarks[migrated.pageId]?.let { target ->
+			targetBookmarks.values.firstOrNull { it.sameLocation(migrated) }?.let { target ->
 				if (target != migrated) conflict("Destination bookmark ${migrated.pageId} conflicts with source bookmark", MigrationConflictReason.BOOKMARKS)
 			}
 			migrated
 		}
 		if (oldBookmarks.isNotEmpty()) {
-			bookmarksDao.deleteAll(oldId)
+			oldBookmarks.forEach { bookmarksDao.remove(it) }
 			val missing = migratedBookmarks.filter { targetBookmarks[it.pageId] == null }
-			if (missing.isNotEmpty()) bookmarksDao.upsert(missing)
+			missing.forEach { bookmarksDao.insertNew(it) }
 		}
 
 		val historyDao = database.getHistoryDao()

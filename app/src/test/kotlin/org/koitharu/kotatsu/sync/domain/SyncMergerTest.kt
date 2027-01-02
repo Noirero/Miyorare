@@ -28,6 +28,26 @@ import org.koitharu.kotatsu.sync.data.model.SyncTrack
 class SyncMergerTest {
 
 	@Test
+	fun bookmarkDeletionWinsTiesAndSurvivesStaleFilesInBothOrders() {
+		fun snapshot(owner: Int?, time: Long) = SyncSnapshot(bookmarks = listOf(BookmarkBackup(
+			manga(), listOf(BookmarkBackup.Item(MANGA_ID, 7, 2, 1, 41, "", 3, .5f, "🌱 مرحبا", space = owner, updatedAt = time)),
+		)))
+		val deleted = SyncSnapshot(normalBookmarkDeletions = mapOf(MANGA_ID to mapOf(7L to 12L)))
+		val wire = Json.encodeToString(SyncSnapshot.serializer(), deleted)
+		val restored = Json.decodeFromString(SyncSnapshot.serializer(), wire)
+		for (other in listOf(snapshot(0, 11), snapshot(0, 12), snapshot(1, 13), snapshot(-1, 14), snapshot(null, 15))) {
+			for (order in listOf(listOf(restored, other), listOf(other, restored))) {
+				val merged = checkNotNull(SyncMerger.combine(order))
+				assertTrue(merged.bookmarks.isEmpty())
+				assertEquals(deleted.normalBookmarkDeletions, merged.normalBookmarkDeletions)
+			}
+		}
+		val fresh = checkNotNull(SyncMerger.combine(listOf(snapshot(0, 13), restored)))
+		assertEquals("🌱 مرحبا", fresh.bookmarks.single().bookmarks.single().note)
+		assertTrue(fresh.scrubPrivateOnly(setOf(MANGA_ID)).normalBookmarkDeletions.isEmpty())
+	}
+
+	@Test
 	fun `history arbitration keeps deletion on ties and rejects foreign claims in either direction`() {
 		fun row(updated: Long, deleted: Long, owner: Int? = 0) =
 			SyncHistory(MANGA_ID, 1, updated, 3, 4, 0f, .5f, deleted, 5, manga(), owner)

@@ -161,7 +161,7 @@ class DetailsMenuProvider(
 			}
 
 			R.id.action_alternatives -> {
-				router.openAlternatives(manga)
+				router.openAlternatives(manga, viewModel.favouriteSpace)
 			}
 
 			R.id.action_stats -> {

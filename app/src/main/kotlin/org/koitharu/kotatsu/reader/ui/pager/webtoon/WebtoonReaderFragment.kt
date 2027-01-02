@@ -267,7 +267,7 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 		for (i in 0 until rv.childCount) {
 			val holder = rv.getChildViewHolder(rv.getChildAt(i)) as? WebtoonHolder ?: continue
 			if (holder.boundData == target && holder.bindingAdapterPosition != RecyclerView.NO_POSITION) {
-				return ReaderState(target.chapterId, target.index, holder.getScrollY())
+				return holder.stateForSave(target)
 			}
 		}
 		return getCurrentState()

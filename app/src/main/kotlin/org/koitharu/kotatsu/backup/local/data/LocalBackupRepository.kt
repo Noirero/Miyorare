@@ -492,13 +492,14 @@ class LocalBackupRepository @Inject constructor(
 						validateIdentity = { item, manga ->
 							item.bookmarks.forEach { bookmark ->
 								requireMangaReference("BOOKMARKS", manga.id, bookmark.mangaId)
+								require(bookmark.space == 0) { "Invalid Normal bookmark space" }
 							}
 						},
 					) { item ->
 						if (getMangaDao().blocksPersonalData(item.manga.id)) {
 							diagnostics.skippedPersonalData = true
 						} else if (item.bookmarks.isNotEmpty()) {
-							getBookmarksDao().upsert(item.bookmarks.map { b -> b.toEntity().copy(mangaId = item.manga.id) })
+							getBookmarksDao().restore(item.bookmarks.map { it.toEntity() }, 0)
 						}
 					}
 

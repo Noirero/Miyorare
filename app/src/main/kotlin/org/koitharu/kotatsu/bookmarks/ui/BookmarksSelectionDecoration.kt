@@ -12,6 +12,6 @@ class BookmarksSelectionDecoration(context: Context) : MangaSelectionDecoration(
 	override fun getItemId(parent: RecyclerView, child: View): Long {
 		val holder = parent.getChildViewHolder(child) ?: return RecyclerView.NO_ID
 		val item = holder.getItem(Bookmark::class.java) ?: return RecyclerView.NO_ID
-		return item.pageId
+		return item.selectionId
 	}
 }

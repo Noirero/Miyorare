@@ -77,6 +77,7 @@ class BookmarksFragment : BaseFragment<FragmentMangaBookmarksBinding>(),
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		pageSaveHelper = pageSaveHelperFactory.create(this)
+		viewModel.access = activityViewModel.bookmarkAccess
 		activityViewModel.mangaDetails.observe(this, viewModel)
 	}
 
@@ -146,7 +147,8 @@ class BookmarksFragment : BaseFragment<FragmentMangaBookmarksBinding>(),
 	}
 
 	override fun onItemClick(item: Bookmark, view: View) {
-		if (selectionController?.onItemClick(item.pageId) == true) {
+		if (item.access !== activityViewModel.bookmarkAccess || !item.access.valid()) return
+		if (selectionController?.onItemClick(item.selectionId) == true) {
 			return
 		}
 		val listener = findParentCallback(ReaderNavigationCallback::class.java)
@@ -164,11 +166,11 @@ class BookmarksFragment : BaseFragment<FragmentMangaBookmarksBinding>(),
 	}
 
 	override fun onItemLongClick(item: Bookmark, view: View): Boolean {
-		return selectionController?.onItemLongClick(view, item.pageId) == true
+		return selectionController?.onItemLongClick(view, item.selectionId) == true
 	}
 
 	override fun onItemContextClick(item: Bookmark, view: View): Boolean {
-		return selectionController?.onItemContextClick(view, item.pageId) == true
+		return selectionController?.onItemContextClick(view, item.selectionId) == true
 	}
 
 	override fun onSelectionChanged(controller: ListSelectionController, count: Int) {

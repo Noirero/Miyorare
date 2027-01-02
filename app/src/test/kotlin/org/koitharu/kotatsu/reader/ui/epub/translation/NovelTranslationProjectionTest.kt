@@ -62,7 +62,7 @@ class NovelTranslationProjectionTest {
 			rating = 0f, contentRating = null, coverUrl = null, tags = emptySet(), state = null,
 			authors = emptySet(), source = MangaSource("NOVEL"),
 		)
-		val mark = Bookmark(manga, 1L, 2L, 1, ReaderState.encodeEpubOffset(6), "", Instant.EPOCH, 0f)
+		val mark = Bookmark(manga, 1L, 2L, 1, ReaderState.encodeEpubOffset(6), "", Instant.EPOCH, 0f, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal)
 		val highlight = mark.copy(page = 6, scroll = 500, imageUrl = epubHighlightUrl(11, "world"))
 		for (bookmark in listOf(mark, highlight)) {
 			val offset = checkNotNull(ReaderState.decodeEpubOffset(ReaderState.fromBookmark(bookmark).scroll))

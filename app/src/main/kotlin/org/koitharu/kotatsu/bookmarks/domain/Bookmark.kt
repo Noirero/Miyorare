@@ -23,13 +23,17 @@ data class Bookmark(
 	val percent: Float,
 	val note: String? = null,
 	val origin: String = BOOKMARK_ORIGIN_READER,
+	val access: BookmarkAccess,
+	val updatedAt: Long = 0,
 ) : ListModel {
+
+	// The selection controller accepts Long keys. Resolve back to full rows before acting.
+	val selectionId get() = (manga.id * 31 + pageId) * 31 + access.id
 
 	override fun areItemsTheSame(other: ListModel): Boolean {
 		return other is Bookmark &&
 			manga.id == other.manga.id &&
-			chapterId == other.chapterId &&
-			page == other.page
+			access.id == other.access.id && pageId == other.pageId
 	}
 
 	fun toMangaPage() = MangaPage(
@@ -40,6 +44,12 @@ data class Bookmark(
 		},
 		source = manga.source,
 	)
+}
+
+fun List<ListModel>.selectedBookmarks(ids: Set<Long>): List<Bookmark> {
+	val rows = filterIsInstance<Bookmark>().filter { it.selectionId in ids }
+	require(rows.map { it.selectionId }.toSet() == ids && rows.size == ids.size)
+	return rows
 }
 
 data class EpubHighlight(

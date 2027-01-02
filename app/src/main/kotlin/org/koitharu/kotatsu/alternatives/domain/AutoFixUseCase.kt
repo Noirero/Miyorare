@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.alternatives.domain
 
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -354,7 +355,7 @@ class AutoFixUseCase @Inject constructor(
 		}
 		val replacement = MigrationExecutionPolicy.select(current, executionSelection, reviewed, allowReadableSource)
 			?: throw SelectionChangedException(current)
-		migrateUseCase(oldManga = current.seed, newManga = replacement, lossless = true, requireLibraryEntry = true)
+		migrateUseCase(oldManga = current.seed, newManga = replacement, access = BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
 		return replacement
 	}
 

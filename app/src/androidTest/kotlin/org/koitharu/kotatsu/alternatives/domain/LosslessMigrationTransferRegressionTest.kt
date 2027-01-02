@@ -121,8 +121,7 @@ class LosslessMigrationTransferRegressionTest {
 					imageUrl = "https://fixture.invalid/page.jpg",
 					createdAt = 10L,
 					percent = 0.3f,
-					note = "bookmark-note",
-				),
+					note = "bookmark-note", space = 0),
 			)
 			database.getHistoryDao().insert(
 				HistoryEntity(
@@ -200,8 +199,8 @@ class LosslessMigrationTransferRegressionTest {
 			transfer.finishReadOverrides(plan)
 
 			assertTrue(preparedOverrides)
-			assertTrue(database.getBookmarksDao().findAll(oldId).isEmpty())
-			assertEquals(newChapter.id, database.getBookmarksDao().findAll(newId).single().chapterId)
+			assertTrue(database.getBookmarksDao().findAll(oldId, 0).isEmpty())
+			assertEquals(newChapter.id, database.getBookmarksDao().findAll(newId, 0).single().chapterId)
 			assertNull(database.getHistoryDao().find(oldId, 0))
 			assertEquals(newChapter.id, database.getHistoryDao().find(newId, 0)?.chapterId)
 			assertTrue(database.getStatsDao().findAll(oldId).isEmpty())

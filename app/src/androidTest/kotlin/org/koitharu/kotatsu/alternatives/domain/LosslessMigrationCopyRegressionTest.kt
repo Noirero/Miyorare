@@ -79,8 +79,7 @@ class LosslessMigrationCopyRegressionTest {
 					imageUrl = "https://fixture.invalid/copy-page.jpg",
 					createdAt = 30L,
 					percent = 0.3f,
-					note = "bookmark-copy",
-				),
+					note = "bookmark-copy", space = 0),
 			)
 			database.getTracksDao().upsert(
 				TrackEntity(
@@ -137,7 +136,7 @@ class LosslessMigrationCopyRegressionTest {
 
 			// Source remains fully usable.
 			assertEquals(oldChapter.id, database.getHistoryDao().find(oldId, 0)?.chapterId)
-			assertEquals(oldChapter.id, database.getBookmarksDao().findAll(oldId).single().chapterId)
+			assertEquals(oldChapter.id, database.getBookmarksDao().findAll(oldId, 0).single().chapterId)
 			assertEquals(oldChapter.id, database.getTracksDao().find(oldId)?.lastChapterId)
 			assertEquals("copy-manga-note", notes.get(oldId))
 			assertTrue(profiles.get(oldId) != null)
@@ -145,7 +144,7 @@ class LosslessMigrationCopyRegressionTest {
 
 			// Destination receives the transferable reading/library state with conservative chapter mapping.
 			assertEquals(newChapter.id, database.getHistoryDao().find(newId, 0)?.chapterId)
-			assertEquals(newChapter.id, database.getBookmarksDao().findAll(newId).single().chapterId)
+			assertEquals(newChapter.id, database.getBookmarksDao().findAll(newId, 0).single().chapterId)
 			assertEquals(newChapter.id, database.getTracksDao().find(newId)?.lastChapterId)
 			val personal = database.getChapterPersonalDao().find(newId, newChapter.source.name, newChapter.url)
 			assertEquals(4, personal?.rating)

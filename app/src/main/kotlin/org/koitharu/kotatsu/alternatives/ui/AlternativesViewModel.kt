@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.alternatives.ui
 
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.alternatives.domain.migrationAccess
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -65,10 +67,12 @@ class AlternativesViewModel @Inject constructor(
 	private val mangaRepositoryFactory: MangaRepository.Factory,
 	private val alternativesUseCase: AlternativesUseCase,
 	private val migrateUseCase: MigrateUseCase,
+	session: PrivateFavouritesSession,
 	private val mangaListMapper: MangaListMapper,
 	private val searchPreferences: SearchSourcePreferences,
 	@ApplicationContext private val context: Context,
 ) : BaseViewModel() {
+	private val migrationAccess = savedStateHandle.migrationAccess(session)
 
 	val manga = savedStateHandle.require<ParcelableManga>(AppRouter.KEY_MANGA).manga
 	private val hasPinnedSourcesState = MutableStateFlow(alternativesUseCase.hasPinnedSources())
@@ -236,7 +240,7 @@ class AlternativesViewModel @Inject constructor(
 	fun migrate(target: Manga) {
 		if (migrationJob?.isActive == true) return
 		migrationJob = launchLoadingJob(Dispatchers.Default) {
-			migrateUseCase(manga, target)
+			migrateUseCase(manga, target, access = migrationAccess)
 			onMigrated.call(target)
 		}
 	}

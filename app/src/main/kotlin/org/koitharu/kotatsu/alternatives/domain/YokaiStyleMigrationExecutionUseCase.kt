@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.alternatives.domain
 
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import dagger.Reusable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -74,7 +75,7 @@ class YokaiStyleMigrationExecutionUseCase @Inject constructor(
 			MigrationExecutionMode.MIGRATE -> migrateUseCase(
 				oldManga = old,
 				newManga = details,
-				lossless = true,
+				access = BookmarkAccess.normal, lossless = true,
 				requireLibraryEntry = true,
 			)
 			MigrationExecutionMode.COPY -> copyUseCase(old, details)
@@ -136,7 +137,7 @@ class YokaiStyleMigrationExecutionUseCase @Inject constructor(
             val privateMembership = database.getPrivateFavouritesDao().findAllRaw(old.id).isNotEmpty() &&
                 database.getFavouritesDao().findAllRaw(old.id).isEmpty()
             if (privateMembership) {
-                migrateUseCase(old, details, lossless = true, requireLibraryEntry = true)
+                migrateUseCase(old, details, access = BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
                 false
             } else simpleMigrationTransfer(old, details)
         } catch (cancelled: CancellationException) {

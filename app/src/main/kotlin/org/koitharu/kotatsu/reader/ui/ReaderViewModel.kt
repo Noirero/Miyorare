@@ -519,7 +519,7 @@ class ReaderViewModel @Inject constructor(
         if (currentManga == null) {
             flowOf(emptyList<Bookmark>())
         } else {
-            bookmarksRepository.observeBookmarks(currentManga)
+            bookmarksRepository.observeBookmarks(currentManga, bookmarkAccess)
         }
     }.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, emptyList())
 
@@ -867,29 +867,25 @@ class ReaderViewModel @Inject constructor(
 
     fun toggleBookmark(visible: ReaderState? = null) {
         if (mutableExhentaiFileChange.value != null) return
-        if (bookmarkJob?.isActive == true) {
+        if (!bookmarkAccess.valid() || bookmarkJob?.isActive == true) {
             return
         }
         bookmarkJob = launchJob(Dispatchers.Default) {
             loadingJob?.join()
             if (mutableExhentaiFileChange.value != null) return@launchJob
-            val state = visible ?: checkNotNull(getCurrentState())
+            val state = visible ?: getCurrentState() ?: return@launchJob
             val snapshot = content.value.pages.find { it.chapterId == state.chapterId && it.index == state.page }
-            if (visible != null && snapshot == null) return@launchJob
             val manga = requireManga()
+            if (!manga.isEpub && snapshot == null) return@launchJob
             val existingBookmark = currentBookmark(manga, state, readerBookmarks.value)
             if (existingBookmark != null) {
-                if (mangaDetails.value?.local?.exhentaiContentVersion != null) {
-                    // A legacy page ID may also be present in the other ExHentai source.
-                    bookmarksRepository.removeBookmark(existingBookmark)
-                } else {
-                    bookmarksRepository.removeBookmarks(setOf(existingBookmark.pageId))
-                }
+                bookmarksRepository.removeBookmarks(listOf(existingBookmark))
                 onShowToast.call(R.string.bookmark_removed)
             } else {
                 val isEpub = manga.isEpub
                 val page = snapshot?.toMangaPage()
                 val bookmark = Bookmark(
+                    access = bookmarkAccess,
                     manga = manga,
                     pageId = if (isEpub) {
                         UUID.randomUUID().leastSignificantBits and Long.MAX_VALUE
@@ -1295,8 +1291,9 @@ class ReaderViewModel @Inject constructor(
 
     private fun currentBookmark(manga: Manga, state: ReaderState, bookmarks: List<Bookmark>): Bookmark? {
         return bookmarks.firstOrNull { bookmark ->
-            bookmark.chapterId == state.chapterId && if (manga.isEpub) {
-                bookmark.scroll == state.scroll
+            bookmark.manga.id == manga.id && bookmark.access === bookmarkAccess &&
+                bookmark.chapterId == state.chapterId && if (manga.isEpub) {
+                !bookmark.imageUrl.startsWith("epub-highlight:") && bookmark.scroll == state.scroll
             } else {
                 bookmark.page == state.page
             }

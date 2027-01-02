@@ -108,6 +108,7 @@ abstract class ChaptersPagesViewModel(
 	private val chapterListOptionsStore: ChapterListOptionsStore? = null,
 ) : BaseViewModel() {
 
+	val bookmarkAccess = bookmarksRepository.access(favouriteSpace)
 	val mangaDetails = MutableStateFlow<MangaDetails?>(null)
 
 	val chapterPersonalEditor = MutableStateFlow<ChapterListItem?>(null)
@@ -316,7 +317,7 @@ abstract class ChaptersPagesViewModel(
 		.distinctUntilChanged()
 		.flatMapLatest { sourceManga ->
 			if (sourceManga != null) {
-				bookmarksRepository.observeBookmarks(sourceManga).withErrorHandling()
+				bookmarksRepository.observeBookmarks(sourceManga, bookmarkAccess).withErrorHandling()
 			} else {
 				flowOf(emptyList())
 			}
@@ -705,7 +706,7 @@ abstract class ChaptersPagesViewModel(
         launchJob(Dispatchers.IO) {
             val leaseToken = Any()
             try {
-                if (bookmarksRepository.removeSwipeBookmark(manga.id, item.chapter.id)) {
+                if (bookmarksRepository.removeSwipeBookmark(manga.id, item.chapter.id, bookmarkAccess)) {
                     onSwipeBookmarkMessage.call(R.string.bookmark_removed)
                     return@launchJob
                 }
@@ -737,6 +738,7 @@ abstract class ChaptersPagesViewModel(
                     if (chapterList.size == 1) pages.size else 0,
                 )
                 val bookmark = Bookmark(
+                    access = bookmarkAccess,
                     manga = manga,
                     pageId = details.local?.exhentaiContentVersion?.pageId(chapter.id, page.id) ?: page.id,
                     chapterId = chapter.id,

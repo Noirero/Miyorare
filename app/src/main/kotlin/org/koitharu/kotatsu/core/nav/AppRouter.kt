@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.nav
 
+import org.koitharu.kotatsu.alternatives.domain.MIGRATION_SESSION
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -257,10 +258,17 @@ class AppRouter private constructor(
         startActivity(activityIntent, anchor?.let { view -> scaleUpActivityOptionsOf(view) })
     }
 
-    fun openAlternatives(manga: Manga) {
+    private fun migrationSession() =
+        EntryPointAccessors.fromApplication<AppRouterEntryPoint>(checkNotNull(contextOrNull())).privateSession.migrationSession
+
+    fun openAlternatives(manga: Manga, space: FavouriteSpace? = null) {
         startActivity(
             Intent(contextOrNull() ?: return, AlternativesActivity::class.java)
-                .putExtra(KEY_MANGA, ParcelableManga(manga)),
+                .putExtra(KEY_MANGA, ParcelableManga(manga))
+                .apply {
+                    if (space != null) putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+                    if (space == FavouriteSpace.PRIVATE) putExtra(MIGRATION_SESSION, migrationSession())
+                },
         )
     }
 
@@ -292,7 +300,10 @@ class AppRouter private constructor(
         )
     }
 
-    fun openBookmarks() = startActivity(AllBookmarksActivity::class.java)
+    fun openBookmarks() {
+        startActivity(Intent(contextOrNull() ?: return, AllBookmarksActivity::class.java)
+            .putExtra(EXTRA_FAVOURITE_SPACE, resolveFavouriteSpace().dbValue))
+    }
 
     fun openAppUpdate(autoDownload: Boolean = false) {
         val context = contextOrNull() ?: return
@@ -527,7 +538,8 @@ class AppRouter private constructor(
             return
         }
         val favouriteSpace = resolveFavouriteSpace()
-        DuplicatesSheet().withArgs(2) {
+        DuplicatesSheet().withArgs(3) {
+            if (favouriteSpace == FavouriteSpace.PRIVATE) putString(MIGRATION_SESSION, migrationSession())
             putParcelableArrayList(
                 KEY_MANGA_LIST,
                 manga.mapTo(ArrayList(manga.size)) { ParcelableManga(it, withDescription = false) },

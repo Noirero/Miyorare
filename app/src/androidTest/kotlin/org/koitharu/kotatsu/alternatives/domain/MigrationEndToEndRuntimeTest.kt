@@ -132,7 +132,7 @@ class MigrationEndToEndRuntimeTest {
             migrate = { selected ->
                 val fresh = discovery(old, target)
                 val replacement = checkNotNull(MigrationExecutionPolicy.select(fresh, selected, false))
-                migrateProvider.get()(old, replacement, lossless = true, requireLibraryEntry = true)
+                migrateProvider.get()(old, replacement, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
                 replacement
             },
         )
@@ -140,7 +140,7 @@ class MigrationEndToEndRuntimeTest {
         assertEquals(target.id, result.destinationId)
         verifyFullState(normalGroup, privateGroup, expectedProfile)
         verifyDownloads(files)
-        val replay = runCatching { migrateProvider.get()(old, target, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
+        val replay = runCatching { migrateProvider.get()(old, target, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
         assertTrue(replay is MigrateUseCase.SourceChangedException)
         verifyFullState(normalGroup, privateGroup, expectedProfile)
 
@@ -195,7 +195,7 @@ class MigrationEndToEndRuntimeTest {
         assertFalse(index.getCanonicalRemoteIds(listOf(interruptedOld.id)).containsKey(interruptedOld.id))
         assertEquals(File(root, "interrupted").canonicalPath, index.getDownloadAliasPaths(listOf(interruptedTarget.id))[interruptedTarget.id])
         val failedRetry = runCatching {
-            migrateProvider.get()(interruptedOld, interruptedTarget, lossless = true, requireLibraryEntry = true)
+            migrateProvider.get()(interruptedOld, interruptedTarget, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
         }.exceptionOrNull()
         assertTrue(failedRetry is LosslessMigrationConflictException)
         assertTrue(database.getMangaDao().isMigrationEntryVisible(interruptedOld.id))
@@ -207,7 +207,7 @@ class MigrationEndToEndRuntimeTest {
         assertNotNull(index.getDownloadAliasPaths(listOf(interruptedTarget.id))[interruptedTarget.id])
 
         database.getLibraryGroupsDao().deleteGroup(saved.getLong("conflictingGroup"))
-        migrateProvider.get()(interruptedOld, interruptedTarget, lossless = true, requireLibraryEntry = true)
+        migrateProvider.get()(interruptedOld, interruptedTarget, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
         assertFalse(database.getMangaDao().isMigrationEntryVisible(interruptedOld.id))
         assertTrue(database.getMangaDao().isMigrationEntryVisible(interruptedTarget.id))
         assertNull(notes.get(interruptedOld.id))
@@ -226,7 +226,7 @@ class MigrationEndToEndRuntimeTest {
         val nextPlan = transfer().prepare(target, selectedAgain)
         assertNotNull(index.prepareDownloadIdentityMove(target.id, selectedAgain.id, nextPlan.chapterTargets.mapValues { it.value.id }))
         assertEquals(target.id, index.getCanonicalRemoteIds(listOf(old.id))[old.id])
-        migrateProvider.get()(target, selectedAgain, lossless = true, requireLibraryEntry = true)
+        migrateProvider.get()(target, selectedAgain, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
         assertTrue(index.getDownloadAliasPaths(listOf(target.id)).isEmpty())
         assertNull(database.getHistoryDao().find(target.id, 0))
         assertNull(notes.get(target.id))
@@ -248,7 +248,7 @@ class MigrationEndToEndRuntimeTest {
         assertEquals(MigrationMatchState.NEEDS_REVIEW, ambiguous.assessment?.state)
         assertNull(MigrationExecutionPolicy.select(ambiguous, MigrationSelection.of(manualNew), false))
         val reviewed = checkNotNull(MigrationExecutionPolicy.select(ambiguous, MigrationSelection.of(manualNew), true))
-        migrateProvider.get()(manualOld, reviewed, lossless = true, requireLibraryEntry = true)
+        migrateProvider.get()(manualOld, reviewed, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
         assertEquals(history(manualNew), database.getHistoryDao().find(manualNew.id, 0))
         assertEquals(StatsEntity(manualNew.id, 40, 1200, 12, 1), database.getStatsDao().findAll(manualNew.id).single())
         assertTrue(database.getStatsDao().findAll(manualOld.id).isEmpty())
@@ -260,19 +260,19 @@ class MigrationEndToEndRuntimeTest {
         seed(privateOld, privateNew, privateMembership = true)
         database.getHistoryDao().insert(history(privateOld))
         for (lossless in listOf(false, true)) {
-            val shared = runCatching { migrateProvider.get()(privateOld, privateNew, lossless = lossless) }
+            val shared = runCatching { migrateProvider.get()(privateOld, privateNew, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = lossless) }
             assertTrue(shared.exceptionOrNull() is MigrateUseCase.SourceChangedException)
             assertEquals(history(privateOld), database.getHistoryDao().find(privateOld.id, 0))
         }
         database.getHistoryDao().insert(history(privateOld).copy(space = 1))
         database.getFavouritesDao().delete(privateOld.id)
         assertFalse(database.getMangaDao().isMigrationEntryVisible(privateOld.id))
-        val veto = runCatching { migrateProvider.get()(privateOld, privateNew, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
+        val veto = runCatching { migrateProvider.get()(privateOld, privateNew, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
         assertTrue(veto is MigrateUseCase.SourceChangedException)
         assertEquals("P5 note", notes.get(privateOld.id))
         assertNull(notes.get(privateNew.id))
         for (progress in listOf(false, true)) {
-            val blocked = runCatching { migrateProvider.get()(privateOld, privateNew, migrateProgress = progress) }
+            val blocked = runCatching { migrateProvider.get()(privateOld, privateNew, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, migrateProgress = progress) }
             assertTrue(blocked.exceptionOrNull() is MigrateUseCase.SourceChangedException)
         }
         assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(privateOld.id))
@@ -286,7 +286,7 @@ class MigrationEndToEndRuntimeTest {
         val privateDestination = manga(993002, "P5_NEW")
         seed(publicOld, privateDestination)
         database.getPrivateFavouritesDao().upsert(privateFavourite(privateDestination.id))
-        val collision = runCatching { migrateProvider.get()(publicOld, privateDestination, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
+        val collision = runCatching { migrateProvider.get()(publicOld, privateDestination, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
         assertTrue(collision is MigrateUseCase.SourceChangedException)
         assertTrue(database.getMangaDao().isMigrationEntryVisible(publicOld.id))
         assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(privateDestination.id))
@@ -298,7 +298,7 @@ class MigrationEndToEndRuntimeTest {
         val legacyNew = manga(991002, "P5_NEW")
         seed(legacyOld, legacyNew)
         database.getHistoryDao().insert(history(legacyOld))
-        migrateProvider.get()(legacyOld, legacyNew)
+        migrateProvider.get()(legacyOld, legacyNew, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal)
         assertEquals("Legacy progress recalculation remains intentional", 1f,
             checkNotNull(database.getHistoryDao().find(legacyNew.id, 0)).percent, 0f)
 
@@ -307,10 +307,10 @@ class MigrationEndToEndRuntimeTest {
         val ambiguousTarget = oneTarget.copy(chapters = listOf(chapter(oneTarget), chapter(oneTarget).copy(id = 992202)))
         seed(ambiguousOld, ambiguousTarget)
         database.getBookmarksDao().insert(bookmark(ambiguousOld, 992301))
-        val error = runCatching { migrateProvider.get()(ambiguousOld, ambiguousTarget, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
+        val error = runCatching { migrateProvider.get()(ambiguousOld, ambiguousTarget, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
         assertTrue(error is LosslessMigrationConflictException)
         assertTrue(database.getMangaDao().isMigrationEntryVisible(ambiguousOld.id))
-        assertEquals(chapter(ambiguousOld).id, database.getBookmarksDao().findAll(ambiguousOld.id).single().chapterId)
+        assertEquals(chapter(ambiguousOld).id, database.getBookmarksDao().findAll(ambiguousOld.id, 0).single().chapterId)
         assertEquals("P5 note", notes.get(ambiguousOld.id))
         assertNull(notes.get(ambiguousTarget.id))
     }
@@ -331,7 +331,7 @@ class MigrationEndToEndRuntimeTest {
 
         // An unrelated destination download must not block source-state migration, claim the
         // wrong container, or rewrite either set of downloaded files.
-        migrateProvider.get()(source, destination, lossless = true, requireLibraryEntry = true)
+        migrateProvider.get()(source, destination, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
         assertFalse(database.getMangaDao().isMigrationEntryVisible(source.id))
         assertTrue(database.getMangaDao().isMigrationEntryVisible(destination.id))
         assertEquals("P5 note", notes.get(destination.id))
@@ -348,7 +348,7 @@ class MigrationEndToEndRuntimeTest {
         database.getLocalMangaIndexDao().upsert(LocalMangaIndexEntity(source2.id, sourcePath2.path))
         index.registerDownloadAlias(destination2.id, aliasOwner.id, aliasPath)
         assertEquals(aliasPath.path, index.getDownloadAliasPaths(listOf(destination2.id))[destination2.id])
-        migrateProvider.get()(source2, destination2, lossless = true, requireLibraryEntry = true)
+        migrateProvider.get()(source2, destination2, access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, lossless = true, requireLibraryEntry = true)
         assertFalse(database.getMangaDao().isMigrationEntryVisible(source2.id))
         assertTrue(database.getMangaDao().isMigrationEntryVisible(destination2.id))
         assertEquals(aliasPath.path, index.getDownloadAliasPaths(listOf(destination2.id))[destination2.id])
@@ -383,8 +383,8 @@ class MigrationEndToEndRuntimeTest {
         assertEquals(listOf(privateFavourite(target.id)), database.getPrivateFavouritesDao().findAllRaw(target.id))
         assertNull(database.getHistoryDao().find(old.id, 0))
         assertNull(database.getHistoryDao().find(target.id, 0))
-        assertEquals(listOf(bookmark(target, 987301)), database.getBookmarksDao().findAll(target.id))
-        assertTrue(database.getBookmarksDao().findAll(old.id).isEmpty())
+        assertEquals(listOf(bookmark(target, 987301)), database.getBookmarksDao().findAll(target.id, 0))
+        assertTrue(database.getBookmarksDao().findAll(old.id, 0).isEmpty())
         assertEquals(preferences(target.id), database.getPreferencesDao().find(target.id))
         assertNull(database.getPreferencesDao().find(old.id))
         assertEquals(expectedProfile, checkNotNull(profiles.get(target.id)).toString())
@@ -552,7 +552,7 @@ class MigrationEndToEndRuntimeTest {
     private fun favourite(id: Long, category: Int) = FavouriteEntity(id, category.toLong(), category - NORMAL_A, category == NORMAL_A, 10, 0)
     private fun privateFavourite(id: Long) = PrivateFavouriteEntity(id, PRIVATE.toLong(), 3, true, 20, 0)
     private fun history(manga: Manga) = HistoryEntity(manga.id, 20, 30, chapter(manga).id, 4, 0.35f, 0.7f, 0, 1, space = 0)
-    private fun bookmark(manga: Manga, pageId: Long) = BookmarkEntity(manga.id, pageId, chapter(manga).id, 3, 0, "https://fixture.invalid/page.png", 10, 0.3f, "Bookmark note")
+    private fun bookmark(manga: Manga, pageId: Long) = BookmarkEntity(manga.id, pageId, chapter(manga).id, 3, 0, "https://fixture.invalid/page.png", 10, 0.3f, "Bookmark note", space = 0)
     private fun preferences(id: Long) = MangaPrefsEntity(id, 1, 0.2f, 0.3f, true, false, true,
         "Personal title", null, null, "Personal author", "Personal artist", "Personal description", true)
 
