@@ -102,6 +102,7 @@ internal suspend fun MangaDatabase.captureBooks(
 		val nextId = next.path.longHashCode()
 		if (getHistoryDao().find(id, FavouriteSpace.NORMAL.dbValue) == null && getFavouritesDao().findAllRaw(id).isEmpty() &&
 			getChapterProgressDao().findAll(listOf(id), FavouriteSpace.NORMAL.dbValue).isEmpty() &&
+			getReadingNotesDao().activeForTitle(id, FavouriteSpace.NORMAL.dbValue).isEmpty() &&
 			getChapterPersonalDao().findAll(listOf(id)).isEmpty() && getBookmarksDao().findAll(id, FavouriteSpace.NORMAL.dbValue).isEmpty()) return@mapNotNull null
 		if (!access.allows(next) || id == nextId || access.isPrivate(id) || access.isPrivate(nextId) ||
 			!normalOnly(id) || !normalOnly(nextId) ||
@@ -152,7 +153,18 @@ private suspend fun MangaDatabase.moveReadingState(old: MoveBook, next: MoveBook
 	val bookmarks = getBookmarksDao().findAll(from, FavouriteSpace.NORMAL.dbValue)
 	val personal = getChapterPersonalDao().findAll(listOf(from))
 	val progress = getChapterProgressDao().findAll(listOf(from), FavouriteSpace.NORMAL.dbValue)
-	if (history == null && favourites.isEmpty() && bookmarks.isEmpty() && personal.isEmpty() && progress.isEmpty()) return
+	val noteDao = getReadingNotesDao()
+	val normal = FavouriteSpace.NORMAL.dbValue
+	val notes = noteDao.activeForTitle(from, normal)
+	val mappedNotes = notes.map { note ->
+		val url = if (note.source.isEmpty()) "" else {
+			if (note.source != LocalMangaSource.name) return
+			urls[note.url] ?: return
+		}
+		note.copy(mangaId = to, url = url)
+	}
+	if (mappedNotes.any { noteDao.find(to, it.source, it.url, normal) != null }) return
+	if (history == null && favourites.isEmpty() && bookmarks.isEmpty() && personal.isEmpty() && progress.isEmpty() && notes.isEmpty()) return
 	if (getHistoryDao().hasAnyCursor(to) || getFavouritesDao().findAllRaw(to).isNotEmpty() ||
 		getBookmarksDao().findAll(to, FavouriteSpace.NORMAL.dbValue).isNotEmpty() || getChapterPersonalDao().findAll(listOf(to)).isNotEmpty() ||
 		getChapterProgressDao().findAll(listOf(to), FavouriteSpace.NORMAL.dbValue).isNotEmpty()) return
@@ -161,6 +173,10 @@ private suspend fun MangaDatabase.moveReadingState(old: MoveBook, next: MoveBook
 		progress.any { it.source != LocalMangaSource.name || it.url !in urls }) return
 
 	begin()
+	for ((source, target) in notes.zip(mappedNotes)) {
+		noteDao.restore(target.copy(updatedAt = maxOf(System.currentTimeMillis(), target.updatedAt)))
+		noteDao.edit(from, source.source, source.url, normal, null)
+	}
 	if (history != null) {
 		getHistoryDao().insert(history.copy(mangaId = to, chapterId = chapters.getValue(history.chapterId).id))
 		getHistoryDao().delete(from, FavouriteSpace.NORMAL.dbValue)

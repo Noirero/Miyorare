@@ -3570,9 +3570,20 @@ class LocalBackupIdentityTest {
 		privateSecurity.includePrivateInBackup = true
 		bytes.reset()
 		ZipOutputStream(bytes).use { repository.createBackup(it, null) }
+		ZipInputStream(bytes.toByteArray().inputStream()).use { input ->
+			while (input.nextEntry != null) assertFalse(input.readBytes().decodeToString().contains("PRIVATE_NOTE_SENTINEL"))
+		}
+		val archived = zipItem(owner.id, privateCategory).copy(
+			manga = MangaBackup(checkNotNull(database.getMangaDao().find(owner.id))),
+			personalMetadata = listOf(org.koitharu.kotatsu.backup.local.data.model.ChapterPersonalBackup(annotation)),
+		)
+		val legacyZip = mixedZip(zipJson.encodeToString(PrivateFavouritesBackup(
+			categories = listOf(PrivateCategoryBackup(privateCategory.toInt(), 42, 42, "Private annotations")),
+			favourites = listOf(archived),
+		)))
 		database.clearAllTables()
 		val legacyReport = LocalBackupRepository.RestoreDiagnostics()
-		val result = ZipInputStream(bytes.toByteArray().inputStream()).use {
+		val result = ZipInputStream(legacyZip.inputStream()).use {
 			repository.restorePrivateBackup(it, zipGrant(), legacyReport)
 		}
 		assertTrue(result.failures.toString(), result.isAllSuccess)
@@ -3582,7 +3593,7 @@ class LocalBackupIdentityTest {
 		database.getChapterPersonalDao().upsert(existing)
 		repeat(2) {
 			val replay = LocalBackupRepository.RestoreDiagnostics()
-			ZipInputStream(bytes.toByteArray().inputStream()).use {
+			ZipInputStream(legacyZip.inputStream()).use {
 				assertTrue(repository.restorePrivateBackup(it, zipGrant(), replay).isAllSuccess)
 			}
 			assertTrue(replay.skippedPersonalData)
@@ -3593,11 +3604,103 @@ class LocalBackupIdentityTest {
 		val local = annotation.copy(note = "Keep local")
 		database.getChapterPersonalDao().upsert(local)
 		val report = LocalBackupRepository.RestoreDiagnostics()
-		ZipInputStream(bytes.toByteArray().inputStream()).use {
+		ZipInputStream(legacyZip.inputStream()).use {
 			assertTrue(repository.restorePrivateBackup(it, zipGrant(), report).isAllSuccess)
 		}
 		assertTrue(report.skippedPersonalData)
 		assertEquals(local, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+	}
+
+	@Test
+	fun privateReadingNotesZipRequiresExplicitLiveGrantAndRestoresOnlyPrivate() = runTest {
+		val dao = database.getReadingNotesDao()
+		val title = 784551L
+		val normal = FavouriteSpace.NORMAL.dbValue
+		val vault = FavouriteSpace.PRIVATE.dbValue
+		val label = "🌱 PRIVATE_NOTE\nنص"
+		dao.edit(title, "", "", normal, "Normal note")
+		dao.edit(title, "", "", vault, label)
+		privateSecurity.includePrivateInBackup = true
+		val session = unlockZipSession()
+		val access = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.open(FavouriteSpace.PRIVATE, session)
+		suspend fun archive(grant: org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess? = null): ByteArray {
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use { repository.createBackup(it, null, privateNotesAccess = grant) }
+			return bytes.toByteArray()
+		}
+		fun entries(bytes: ByteArray): Map<String, String> = ZipInputStream(bytes.inputStream()).use { input ->
+			buildMap {
+				while (true) {
+					val entry = input.nextEntry ?: break
+					put(entry.name, input.readBytes().decodeToString())
+				}
+			}
+		}
+		val automatic = entries(archive())
+		assertFalse(LocalBackupRepository.PRIVATE_NOTES_ENTRY in automatic)
+		assertFalse(automatic.values.any { "PRIVATE_NOTE" in it })
+		val manual = archive(access)
+		val exported = entries(manual)
+		assertTrue(exported.getValue(LocalBackupRepository.PRIVATE_NOTES_ENTRY).contains("\"space\":1"))
+		assertTrue("PRIVATE_NOTE" in exported.getValue(LocalBackupRepository.PRIVATE_NOTES_ENTRY))
+		assertFalse("PRIVATE_NOTE" in exported.getValue(LocalBackupRepository.NORMAL_NOTES_ENTRY))
+		session.lock()
+		session.unlock()
+		assertTrue(runCatching { archive(access) }.exceptionOrNull() is org.koitharu.kotatsu.backup.local.data.PrivateNoteExportExpired)
+		val revoke = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.open(FavouriteSpace.PRIVATE, session)
+		val interrupted = runCatching {
+			ZipOutputStream(ByteArrayOutputStream()).use { output ->
+				repository.createBackup(output, { if (it.progress > 0) session.lock() }, privateNotesAccess = revoke)
+			}
+		}
+		assertTrue(interrupted.exceptionOrNull() is org.koitharu.kotatsu.backup.local.data.PrivateNoteExportExpired)
+		database.clearAllTables()
+		repeat(2) {
+			ZipInputStream(manual.inputStream()).use {
+				assertTrue(repository.restorePrivateBackup(it, zipGrant()).isAllSuccess)
+			}
+		}
+		assertNull(dao.find(title, "", "", normal))
+		assertEquals(label, dao.find(title, "", "", vault)?.text)
+		dao.edit(title, "", "", vault, null)
+		ZipInputStream(manual.inputStream()).use {
+			assertTrue(repository.restorePrivateBackup(it, zipGrant()).isAllSuccess)
+		}
+		assertNull(dao.find(title, "", "", vault)?.text)
+	}
+
+	@Test
+	fun normalReadingNoteReplayPreservesPrivateAndRespectsDeletionMarkers() = runTest {
+		val id = 784558L
+		val dao = database.getReadingNotesDao()
+		val normal = org.koitharu.kotatsu.backup.local.data.model.ReadingNoteBackup(id, "MIHON_123", "/1", 0, "original", 3, 4)
+		val hidden = normal.copy(space = 1, text = "PRIVATE_NOTE_SENTINEL", updatedAt = 40)
+		val settings = SyncSettings(InstrumentationRegistry.getInstrumentation().targetContext)
+		val deletionDisabled = settings.isDeletionSyncDisabled
+		settings.isDeletionSyncDisabled = false
+		try {
+			dao.restore(hidden.toEntity(1))
+			suspend fun apply(rows: List<org.koitharu.kotatsu.backup.local.data.model.ReadingNoteBackup>) =
+				drive.applyToDatabase(SyncSnapshot(normalNotes = rows), false, setOf(SyncContent.NOTES))
+			val first = apply(listOf(normal, hidden.copy(updatedAt = 41)))
+			assertEquals(listOf(normal), first.normalNotes)
+			val deleted = normal.copy(text = null, updatedAt = 9)
+			assertEquals(listOf(deleted), apply(listOf(deleted, normal)).normalNotes)
+			assertEquals(listOf(deleted), apply(listOf(normal)).normalNotes)
+			assertEquals(hidden.toEntity(1), dao.find(id, hidden.source, hidden.url, 1))
+			val repaired = normal.copy(text = "new", updatedAt = 10)
+			assertEquals(listOf(repaired), apply(listOf(repaired)).normalNotes)
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use { repository.createBackup(it, null) }
+			database.clearAllTables()
+			ZipInputStream(bytes.toByteArray().inputStream()).use {
+				assertTrue(repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null).isAllSuccess)
+			}
+			assertEquals(repaired.toEntity(0), dao.find(id, repaired.source, repaired.url, 0))
+			assertNull(dao.find(id, hidden.source, hidden.url, 1))
+		} finally {
+			settings.isDeletionSyncDisabled = deletionDisabled
+		}
 	}
 
 	private fun category(title: String, sortKey: Int, space: FavouriteSpace = FavouriteSpace.NORMAL) = FavouriteCategoryEntity(

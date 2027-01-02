@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.sync.domain
 
+import org.koitharu.kotatsu.backup.local.data.model.ReadingNoteBackup
+import org.koitharu.kotatsu.backup.local.data.model.mergeNormalNotes
+
 import org.koitharu.kotatsu.bookmarks.data.BookmarkDeletion
 import android.content.Context
 import android.util.Log
@@ -231,7 +234,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 			} else {
 				// Concurrency re-check immediately before writing: if the canonical file's version moved
 				// since we read it, another device wrote concurrently → re-merge before overwriting.
-				val carriesChanges = SyncContent.BOOKMARKS in enabled || upload.normalBookmarkDeletions.isNotEmpty() ||
+				val carriesChanges = SyncContent.NOTES in enabled || upload.normalNotes.isNotEmpty() ||
+					SyncContent.BOOKMARKS in enabled || upload.normalBookmarkDeletions.isNotEmpty() ||
 					upload.bookmarks.isNotEmpty() || SyncContent.HISTORY in enabled || upload.history.isNotEmpty() ||
 					upload.normalHistoryDeletions.isNotEmpty()
 				if (canonical != null && (carriesChanges || (baseVersion != null && attempt < MAX_CONFLICT_RETRIES))) {
@@ -453,6 +457,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			history = history,
 			normalHistoryDeletions = remote?.normalHistoryDeletions.orEmpty(),
 			bookmarks = bookmarks,
+			normalNotes = remote?.normalNotes.orEmpty(),
 			normalBookmarkDeletions = removed,
 			scrobblings = scrobblings,
 			tracks = tracks,
@@ -661,6 +666,21 @@ class GoogleDriveSyncRepository @Inject constructor(
 			for ((id, type) in typesToApply) contentTypeStore.setCategoryType(id, type)
 			applied
 		} else candidate
+		if (SyncContent.NOTES in enabled) {
+			merged = database.withTransaction {
+				val dao = database.getReadingNotesDao()
+				val blocked = database.getMangaDao().personalBlockedIds().toSet()
+				val safe = merged.normalPersonalOnly(blocked, onSkip)
+				val propagate = !syncSettings.isDeletionSyncDisabled
+				for (entry in safe.normalNotes) {
+					if (propagate || entry.text != null) dao.restore(entry.toEntity(0))
+				}
+				val notes = dao.normalSnapshot().map(::ReadingNoteBackup)
+				safe.copy(normalNotes = if (propagate) notes else {
+					mergeNormalNotes(notes.filter { it.text != null } + safe.normalNotes)
+				})
+			}
+		}
 		if (SyncContent.HISTORY in enabled) {
 			merged = merged.resolveHistoryDeletions()
 			merged = database.withTransaction {

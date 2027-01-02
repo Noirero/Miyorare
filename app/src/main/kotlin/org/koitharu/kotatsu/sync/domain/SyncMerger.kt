@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.sync.domain
 
+import org.koitharu.kotatsu.backup.local.data.model.mergeNormalNotes
+
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
 import org.koitharu.kotatsu.bookmarks.data.preferredTo
 import org.koitharu.kotatsu.backup.local.data.model.ReaderAchievementBackup
@@ -365,6 +367,7 @@ object SyncMerger {
 				for ((id, time) in b.normalHistoryDeletions) put(id, maxOf(get(id) ?: 0L, time))
 			},
 			bookmarks = a.bookmarks + b.bookmarks,
+			normalNotes = mergeNormalNotes(a.normalNotes + b.normalNotes),
 			normalBookmarkDeletions = mergeBookmarkDeletions(a.normalBookmarkDeletions, b.normalBookmarkDeletions),
 			scrobblings = mergeScrobblings(a.scrobblings, b.scrobblings),
 			tracks = mergeTracks(a.tracks, b.tracks),

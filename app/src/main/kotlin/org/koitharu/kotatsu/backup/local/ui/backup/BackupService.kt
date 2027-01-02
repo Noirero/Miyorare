@@ -1,5 +1,13 @@
 package org.koitharu.kotatsu.backup.local.ui.backup
 
+import org.koitharu.kotatsu.backup.local.data.PrivateNoteExportExpired
+import org.koitharu.kotatsu.backup.local.data.requirePrivateNoteExport
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.ensureActive
+
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.content.Context
@@ -53,6 +61,8 @@ class BackupService : BaseBackupRestoreService() {
 		)
 		val destination = intent.getStringExtra(AppRouter.KEY_DATA)?.toUriOrNull()
 			?: throw FileNotFoundException()
+		val request = intent.getStringExtra(EXTRA_NOTE_GRANT)
+		val noteAccess = request?.let(noteGrants::remove)
 		applicationContext.powerManager.withPartialWakeLock(TAG) {
 			val progress = MutableStateFlow(Progress.INDETERMINATE)
 			val canNotify = applicationContext.checkNotificationPermission(CHANNEL_ID)
@@ -69,14 +79,23 @@ class BackupService : BaseBackupRestoreService() {
 				}
 			}
 			val skipped = try {
-				ZipOutputStream(BufferedOutputStream(contentResolver.openOutputStream(destination) ?: throw FileNotFoundException(), 64 * 1024)).use { output ->
-					val consent = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false)
-					repository.createBackup(output, progress, exportLegacyJourney = if (consent) {
-						session::canExportLegacyJourney
-					} else null)
+				if (request != null) {
+					exportPrivateNotes(destination, progress, noteAccess ?: throw PrivateNoteExportExpired())
+				} else {
+					ZipOutputStream(BufferedOutputStream(contentResolver.openOutputStream(destination) ?: throw FileNotFoundException(), 64 * 1024)).use { output ->
+						val consent = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false)
+						repository.createBackup(output, progress, exportLegacyJourney = if (consent) {
+							session::canExportLegacyJourney
+						} else null)
+					}
 				}
 			} catch (e: Throwable) {
 				deletePartialBackup(destination, e)
+				if (e is PrivateNoteExportExpired) {
+					throw org.koitharu.kotatsu.backup.local.ui.RestoreFailureWithDetails(
+						e, getString(R.string.backup_private_notes_expired),
+					)
+				}
 				throw e
 			} finally {
 				progressUpdateJob.cancelAndJoin()
@@ -91,6 +110,39 @@ class BackupService : BaseBackupRestoreService() {
 			withContext(Dispatchers.Main) {
 				Toast.makeText(this@BackupService, warning ?: getString(R.string.backup_saved), Toast.LENGTH_LONG).show()
 			}
+		}
+	}
+
+	private suspend fun exportPrivateNotes(
+		destination: Uri,
+		progress: MutableStateFlow<Progress>,
+		access: BookmarkAccess,
+	): Boolean {
+		access.requirePrivateNoteExport()
+		val staged = File.createTempFile("manual-notes-", ".zip", noBackupFilesDir)
+		try {
+			val skipped = ZipOutputStream(BufferedOutputStream(staged.outputStream(), 64 * 1024)).use { zip ->
+				repository.createBackup(zip, progress, privateNotesAccess = access).also { access.requirePrivateNoteExport() }
+			}
+			access.requirePrivateNoteExport()
+			val destinationStream = contentResolver.openOutputStream(destination, "wt") ?: throw FileNotFoundException()
+			destinationStream.use { output ->
+				staged.inputStream().use { input ->
+					val buffer = ByteArray(64 * 1024)
+					while (true) {
+						kotlinx.coroutines.currentCoroutineContext().ensureActive()
+						access.requirePrivateNoteExport()
+						val size = input.read(buffer)
+						if (size == -1) break
+						output.write(buffer, 0, size)
+					}
+				}
+				access.requirePrivateNoteExport()
+			}
+			access.requirePrivateNoteExport()
+			return skipped
+		} finally {
+			staged.delete()
 		}
 	}
 
@@ -135,14 +187,32 @@ class BackupService : BaseBackupRestoreService() {
 
 		private const val TAG = "BACKUP"
 		private const val EXTRA_LEGACY_JOURNEY = "export_legacy_journey"
+		private const val EXTRA_NOTE_GRANT = "export_private_note_grant"
+		private val noteGrants = ConcurrentHashMap<String, BookmarkAccess>()
 		private const val FOREGROUND_NOTIFICATION_ID = 33
 
 		@CheckResult
-		fun start(context: Context, uri: Uri, legacyJourney: Boolean = false): Boolean {
+		fun start(
+			context: Context,
+			uri: Uri,
+			legacyJourney: Boolean = false,
+			privateNotes: Boolean = false,
+			privateNotesAccess: BookmarkAccess? = null,
+		): Boolean {
 			val intent = Intent(context, BackupService::class.java)
 			intent.putExtra(EXTRA_LEGACY_JOURNEY, legacyJourney)
 			intent.putExtra(AppRouter.KEY_DATA, uri.toString())
-			return BaseBackupRestoreService.startOperation(context, intent, BackupOperationTracker.Kind.LOCAL_BACKUP)
+			val grantId = if (privateNotes) UUID.randomUUID().toString() else null
+			if (grantId != null) {
+				if (privateNotesAccess != null) noteGrants[grantId] = privateNotesAccess
+				intent.putExtra(EXTRA_NOTE_GRANT, grantId)
+			}
+			val started = BaseBackupRestoreService.startOperation(context, intent, BackupOperationTracker.Kind.LOCAL_BACKUP)
+			if (!started && grantId != null) {
+				noteGrants.remove(grantId)
+				runCatching { DocumentFile.fromSingleUri(context, uri)?.delete() }
+			}
+			return started
 		}
 	}
 }

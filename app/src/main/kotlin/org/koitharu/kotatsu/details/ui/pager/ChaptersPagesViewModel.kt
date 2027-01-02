@@ -117,6 +117,15 @@ abstract class ChaptersPagesViewModel(
 	private var chapterPersonalLoadJob: Job? = null
 	private var chapterPersonalMangaId: Long? = null
 
+	init {
+		if (favouriteSpace == FavouriteSpace.PRIVATE) launchJob {
+			bookmarkAccess.observe(flowOf(true), false).first { !it }
+			chapterPersonalLoadJob?.cancel()
+			chapterPersonalEditor.value = null
+			chapterPersonalMangaId = null
+		}
+	}
+
 	fun editChapterPersonal(item: ChapterListItem) {
 		if (isSavingChapterPersonal.value || item.personalKey.source.isBlank() || item.personalKey.url.isBlank()) return
 		val mangaId = mangaDetails.value?.id ?: return
@@ -145,7 +154,10 @@ abstract class ChaptersPagesViewModel(
 		isSavingChapterPersonal.value = true
 		launchJob {
 			try {
-				chapterPersonalRepository.set(manga, item.personalKey, rating, note, bookmarkAccess)
+				chapterPersonalRepository.set(
+					manga, item.personalKey, rating, note, bookmarkAccess,
+					ratingChanged = rating != item.personalMetadata.rating,
+				)
 				chapterPersonalEditor.value = null
 				chapterPersonalMangaId = null
 			} finally {

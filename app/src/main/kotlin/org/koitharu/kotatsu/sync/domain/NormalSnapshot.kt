@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.sync.domain
 
+import org.koitharu.kotatsu.backup.local.data.model.validNormalNote
+
 import kotlinx.serialization.json.Json
 import org.koitharu.kotatsu.backup.local.data.normalAppSettings
 import org.koitharu.kotatsu.core.prefs.CHAPTER_READ_PREFIX
@@ -101,10 +103,13 @@ internal fun SyncSnapshot.normalPersonalOnly(blocked: Set<Long>, onSkip: () -> U
 		group.manga.id in blocked || group.bookmarks.any { it.space != 0 || it.mangaId != group.manga.id }
 	}
 	val removed = normalBookmarkDeletions.filterKeys { it !in blocked }
+	val notes = normalNotes.filter { it.mangaId !in blocked && it.validNormalNote() }
 	val links = scrobblings.filterNot { it.mangaId in blocked }
-	if (removed.size == normalBookmarkDeletions.size && marks.size == bookmarks.size && links.size == scrobblings.size) return this
+	if (removed.size == normalBookmarkDeletions.size && marks.size == bookmarks.size &&
+		links.size == scrobblings.size && notes.size == normalNotes.size
+	) return this
 	onSkip()
-	return copy(bookmarks = marks, normalBookmarkDeletions = removed, scrobblings = links)
+	return copy(bookmarks = marks, normalBookmarkDeletions = removed, scrobblings = links, normalNotes = notes)
 }
 
 internal fun SyncSnapshot.forDrive(): SyncSnapshot {

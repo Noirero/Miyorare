@@ -68,7 +68,9 @@ class KotatsuMigrationService : CoroutineIntentService() {
 				manager.onProgress(done = index, total = legacy.size, migrated = migrated)
 				val outcome = runCatchingCancellable { useCase.migrate(item) }
 					.getOrElse {
-						if (it is org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException) {
+						if (it is org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException ||
+							it is org.koitharu.kotatsu.alternatives.domain.ReadingNoteMigrationException
+						) {
 							blockedByBookmarks = true
 							Outcome.Failed(null)
 						} else Outcome.Failed(it.message)

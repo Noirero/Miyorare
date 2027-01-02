@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.sync.data.model
 
+import org.koitharu.kotatsu.backup.local.data.model.ReadingNoteBackup
+
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -36,6 +38,8 @@ data class SyncSnapshot(
 	@SerialName("favourites") val favourites: List<SyncFavourite> = emptyList(),
 	@SerialName("history") val history: List<SyncHistory> = emptyList(),
 	@SerialName("bookmarks") val bookmarks: List<BookmarkBackup> = emptyList(),
+	@EncodeDefault(EncodeDefault.Mode.NEVER)
+	@SerialName("normal_reading_notes_v2") val normalNotes: List<ReadingNoteBackup> = emptyList(),
 	@SerialName("scrobblings") val scrobblings: List<ScrobblingBackup> = emptyList(),
 	@SerialName("tracks") val tracks: List<SyncTrack> = emptyList(),
 	@SerialName("feed") val feed: List<SyncFeedEntry> = emptyList(),
@@ -376,6 +380,7 @@ enum class SyncContent(val key: String) {
 	FAVOURITES("favourites"),
 	HISTORY("history"),
 	BOOKMARKS("bookmarks"),
+	NOTES("notes"),
 	FEED("feed"),
 	TRACKING("tracking"),
 	STATS("stats"),
@@ -385,7 +390,7 @@ enum class SyncContent(val key: String) {
 
 	companion object {
 
-		val DEFAULT: Set<String> = entries.mapTo(LinkedHashSet()) { it.key }
+		val DEFAULT: Set<String> = entries.filterNot { it == NOTES }.mapTo(LinkedHashSet()) { it.key }
 
 		fun fromKeys(keys: Set<String>): Set<SyncContent> =
 			entries.filterTo(LinkedHashSet()) { it.key in keys }

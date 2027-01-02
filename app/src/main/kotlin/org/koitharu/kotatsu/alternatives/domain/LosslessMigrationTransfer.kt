@@ -104,6 +104,10 @@ class LosslessMigrationTransfer @Inject constructor(
 		val oldId = plan.oldManga.id
 		val newId = plan.newManga.id
 		database.requireMigratableHistory(oldId, newId)
+		database.moveScopedNotes(
+			plan.oldManga, plan.newManga, plan.chapterTargets.mapValues { it.value.id },
+			org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal,
+		)
 
 		val favouritesDao = database.getFavouritesDao()
 		val privateFavouritesDao = database.getPrivateFavouritesDao()

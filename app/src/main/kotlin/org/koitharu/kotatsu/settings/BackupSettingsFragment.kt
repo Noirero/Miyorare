@@ -105,6 +105,17 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		}
 	}
 
+	private var pendingPrivateNoteExport: BookmarkAccess? = null
+	private val createPrivateNoteBackupLauncher = registerForActivityResult(
+		ActivityResultContracts.CreateDocument(BackupUtils.MIME_TYPE),
+	) { uri ->
+		val access = pendingPrivateNoteExport
+		pendingPrivateNoteExport = null
+		if (uri != null && BackupService.start(requireContext(), uri, privateNotes = true, privateNotesAccess = access)) {
+			Toast.makeText(requireContext(), R.string.creating_backup, Toast.LENGTH_SHORT).show()
+		}
+	}
+
 	private val createLegacyBackupLauncher = registerForActivityResult(
 		ActivityResultContracts.CreateDocument(BackupUtils.MIME_TYPE),
 	) { uri ->
@@ -145,10 +156,8 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 				BackupScreen(
 					operationState = operationState,
 					onCreateBackup = { legacy ->
-						val launcher = if (legacy) createLegacyBackupLauncher else createLocalBackupLauncher
-						launcher.launch(
-							BackupUtils.generateFileName(requireContext()),
-						)
+						if (legacy) createLegacyBackupLauncher.launch(BackupUtils.generateFileName(requireContext()))
+						else chooseManualBackup()
 					},
 					onRestoreLocal = {
 						restoreLocalBackupLauncher.launch(
@@ -173,6 +182,26 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 				)
 			}
 		}
+	}
+
+	private fun chooseManualBackup() {
+		buildAlertDialog(requireContext()) {
+			setTitle(R.string.backup_restore)
+			setMessage(R.string.backup_private_notes_choice)
+			setNegativeButton(android.R.string.cancel, null)
+			setNeutralButton(R.string.backup_without_private_notes) { _, _ ->
+				createLocalBackupLauncher.launch(BackupUtils.generateFileName(requireContext()))
+			}
+			setPositiveButton(R.string.backup_include_private_notes) { _, _ ->
+				val access = BookmarkAccess.open(org.koitharu.kotatsu.favourites.data.FavouriteSpace.PRIVATE, bookmarkSession)
+				if (access.valid()) {
+					pendingPrivateNoteExport = access
+					createPrivateNoteBackupLauncher.launch(BackupUtils.generateFileName(requireContext()))
+				} else {
+					Toast.makeText(requireContext(), R.string.backup_private_notes_expired, Toast.LENGTH_LONG).show()
+				}
+			}
+		}.show()
 	}
 
 	override fun onViewCreated(view: View, savedInstanceState: Bundle?) {

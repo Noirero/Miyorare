@@ -83,6 +83,10 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 	}
 
 	private suspend fun copyRoom(plan: LosslessMigrationTransfer.Plan) {
+		database.moveScopedNotes(
+			plan.oldManga, plan.newManga, plan.chapterTargets.mapValues { it.value.id },
+			org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, copy = true,
+		)
 		val oldId = plan.oldManga.id
 		val newId = plan.newManga.id
 

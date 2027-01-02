@@ -136,11 +136,13 @@ class DetailsExpressiveActivity :
 	private val predictionCalendarVisible = mutableStateOf(false)
 	private val chapterOptionsInitialTab = mutableStateOf(ChapterOptionsTab.FILTER)
 	private val notesPreferences by lazy { getSharedPreferences(NOTES_PREFERENCES, Context.MODE_PRIVATE) }
+	private var noteDialog: androidx.appcompat.app.AlertDialog? = null
 	private var isDarkTheme = false
 	private var pendingPrivateFavourite: Manga? = null
 	internal val pendingFavouriteSearch = PendingFavouriteSearch()
 
 	override fun onDestroy() {
+		noteDialog?.dismiss()
 		pendingFavouriteSearch.clear()
 		super.onDestroy()
 	}
@@ -253,13 +255,14 @@ class DetailsExpressiveActivity :
 			visualEffectPreferences.level.observe(this, ::applyModernDetailsBackground)
 		}
 		val noteSpace = viewModel.migrationSpace
-		if (noteSpace == FavouriteSpace.NORMAL) {
-			mangaNote.value = loadNote()
-		} else if (noteSpace == FavouriteSpace.PRIVATE) {
+		if (noteSpace != null) {
 			val access = viewModel.bookmarkAccess
 			lifecycleScope.launch {
 				access.observe(database.getReadingNotesDao().observeTitle(viewModel.mangaId, access.id), null)
-					.collect { mangaNote.value = it?.text }
+					.collect { row ->
+						mangaNote.value = if (row == null && access.space == FavouriteSpace.NORMAL) loadNote() else row?.text
+						if (!access.valid()) noteDialog?.dismiss()
+					}
 			}
 		}
 		val styleState = setupContent(membershipState)
@@ -905,22 +908,19 @@ class DetailsExpressiveActivity :
 			return
 		}
 		val note = value?.trim()?.takeIf { it.isNotEmpty() }
-		if (space == FavouriteSpace.PRIVATE) {
-			val access = viewModel.bookmarkAccess
-			val id = viewModel.mangaId
-			lifecycleScope.launch {
-				database.withTransaction {
-					access.checkActive()
-					database.getReadingNotesDao().edit(id, "", "", access.id, note)
-					access.checkActive()
+		val access = viewModel.bookmarkAccess
+		val id = viewModel.mangaId
+		lifecycleScope.launch {
+			database.withTransaction {
+				access.checkActive()
+				val notes = database.getReadingNotesDao()
+				if (space == FavouriteSpace.NORMAL && notes.find(id, "", "", access.id) == null) {
+					loadNote()?.let { notes.restore(org.koitharu.kotatsu.details.data.ReadingNoteEntity(id, "", "", access.id, it, 0, 0)) }
 				}
+				notes.edit(id, "", "", access.id, note)
+				access.checkActive()
 			}
-			return
 		}
-		notesPreferences.edit().apply {
-			if (note == null) remove(viewModel.mangaId.toString()) else putString(viewModel.mangaId.toString(), note)
-		}.apply()
-		mangaNote.value = note
 	}
 
 	private fun showChapterRenameDialog(item: ChapterListItem) {
@@ -977,6 +977,8 @@ class DetailsExpressiveActivity :
 			}
 		}
 		dialog.show()
+		noteDialog = dialog
+		dialog.setOnDismissListener { if (noteDialog === dialog) noteDialog = null }
 		input.requestFocus()
 		dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
 	}

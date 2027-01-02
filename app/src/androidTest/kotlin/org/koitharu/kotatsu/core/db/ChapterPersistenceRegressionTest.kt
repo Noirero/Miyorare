@@ -1062,7 +1062,7 @@ class ChapterPersistenceRegressionTest {
 			assertEquals(1, dao.count(1))
 			val archived = dao.list(1, 1, 0).single()
 			assertTrue(archived.createdAt > 0)
-			assertTrue(dao.list(0, 1, 0).isEmpty())
+			assertEquals("Normal note", dao.list(0, 1, 0).single().text)
 			repository.set(manga, key, 4, null, vault)
 			dao.restore(archived)
 			assertNull(repository.get(manga.id, key, vault).note)

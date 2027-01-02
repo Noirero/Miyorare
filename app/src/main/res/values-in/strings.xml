@@ -890,4 +890,9 @@
 	<string name="bookmark_migration_unscoped">Beberapa judul tetap di tempat semula karena ruang bacanya tidak dapat dipastikan.</string>
 	<string name="note_space_expired">Buka kembali judul di ruang bacanya sebelum menyunting catatan.</string>
 	<string name="note_migration_blocked">Migrasi dihentikan karena ada catatan yang tidak dapat dicocokkan dengan tujuan secara aman.</string>
+	<string name="backup_private_notes_choice">Pilih apakah berkas cadangan ini akan memuat catatan Private.</string>
+	<string name="backup_without_private_notes">Tanpa catatan Private</string>
+	<string name="backup_include_private_notes">Sertakan catatan Private</string>
+	<string name="backup_private_notes_expired">Pencadangan dibatalkan karena sesi Private tidak lagi aktif. Buka Private dan coba lagi.</string>
+	<string name="sync_content_notes">Catatan bacaan Normal</string>
 </resources>

@@ -105,6 +105,9 @@ class KotatsuMangaMigrator @Inject constructor(
 		database.withTransaction {
 			// This legacy converter retires the entire parent and has no workspace argument.
 			if (database.getBookmarksDao().hasBookmarks(oldId)) throw BookmarkMigrationException()
+			if (database.getReadingNotesDao().activeForTitle(oldId, 0).isNotEmpty() ||
+				database.getReadingNotesDao().activeForTitle(oldId, 1).isNotEmpty()
+			) throw org.koitharu.kotatsu.alternatives.domain.ReadingNoteMigrationException()
 			database.requireMigratableHistory(oldId, newId)
 			batchJob.ensureActive()
 			database.getMangaDao().find(newId)?.manga?.let { existing ->

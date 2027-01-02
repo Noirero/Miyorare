@@ -12,12 +12,15 @@ internal suspend fun MangaDatabase.moveScopedNotes(
 	target: Manga,
 	chapterIds: Map<Long, Long>,
 	access: BookmarkAccess,
-) {
+	copy: Boolean = false,
+	preserveUnmatched: Boolean = false,
+): Boolean {
 	val space = access.requireMigrationAccess().id
 	val dao = getReadingNotesDao()
 	val rows = dao.activeForTitle(source.id, space)
-	if (rows.isEmpty()) return
+	if (rows.isEmpty()) return false
 	if (source.id == target.id) throw ReadingNoteMigrationException()
+	var preserved = false
 	val oldChapters = source.chapters.orEmpty().groupBy { it.source.name to it.url }
 	val newChapters = target.chapters.orEmpty().groupBy { it.id }
 	for (row in rows) {
@@ -25,19 +28,26 @@ internal suspend fun MangaDatabase.moveScopedNotes(
 			row.copy(mangaId = target.id)
 		} else {
 			val oldId = oldChapters[row.source to row.url]?.singleOrNull()?.id
-				?: throw ReadingNoteMigrationException()
-			val newId = chapterIds[oldId] ?: throw ReadingNoteMigrationException()
-			val chapter = newChapters[newId]?.singleOrNull()
-				?: throw ReadingNoteMigrationException()
+			val chapter = oldId?.let(chapterIds::get)?.let(newChapters::get)?.singleOrNull()
+			if (chapter == null) {
+				if (!preserveUnmatched) throw ReadingNoteMigrationException()
+				preserved = true
+				continue
+			}
 			row.copy(mangaId = target.id, source = chapter.source.name, url = chapter.url)
 		}
 		val current = dao.find(target.id, moved.source, moved.url, space)
-		if (current?.text != null && current.text != moved.text) throw ReadingNoteMigrationException()
+		if (current?.text != null && current.text != moved.text) {
+			if (!preserveUnmatched) throw ReadingNoteMigrationException()
+			preserved = true
+			continue
+		}
 		if (current?.text == null) {
 			val time = maxOf(System.currentTimeMillis(), moved.updatedAt, (current?.updatedAt ?: 0) + 1)
 			dao.restore(moved.copy(updatedAt = time))
 		}
-		dao.edit(source.id, row.source, row.url, space, null)
+		if (!copy) dao.edit(source.id, row.source, row.url, space, null)
 	}
 	access.requireMigrationAccess()
+	return preserved
 }

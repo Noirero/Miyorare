@@ -90,14 +90,15 @@ class FavouritesSearchMatcher @Inject constructor(
 		return result
 	}
 
-	private suspend fun createContext(access: BookmarkAccess) = SearchContext(
-		overrides = mangaDataRepository.getOverrides(),
-		notes = if (access.id == 0) notesRepository.snapshot() else {
-			access.checkActive()
-			database.getReadingNotesDao().titleNotes(access.id)
-				.mapNotNull { row -> row.text?.let { row.mangaId to it } }.toMap()
-		},
-	)
+	private suspend fun createContext(access: BookmarkAccess): SearchContext {
+		access.checkActive()
+		val notes = if (access.id == 0) notesRepository.snapshot().toMutableMap() else HashMap()
+		for (row in database.getReadingNotesDao().titleNotes(access.id)) {
+			val text = row.text
+			if (text == null) notes.remove(row.mangaId) else notes[row.mangaId] = text
+		}
+		return SearchContext(mangaDataRepository.getOverrides(), notes)
+	}
 
 	private data class SearchContext(
 		val overrides: LongObjectMap<MangaOverride>,
