@@ -121,14 +121,15 @@ class MangaListMapper @Inject constructor(
 		} else emptyList()
 		val privateOnly = privateMemberships.filterNot { it.hasNormalMembership }.mapTo(HashSet()) { it.mangaId }
 		val saved = if (options.isBadgeEnabled(SAVED)) savedSources(localMangaIndex.normalSearchSavedIds(ids)) else emptyMap()
-		// Progress and Feed counters are scoped by their own queries, even for dual membership.
+		val protectedReading = privateOnly + ids.chunked(500).flatMap { db.getHistoryDao().privateReadingOnlyIds(it) }
 		val overrides = dataRepository.getOverrides()
-		val unread = getUnreadSnapshot(manga, mode, options, flags)
+		val unread = getUnreadSnapshot(manga.filterNot { it.id in protectedReading }, mode, options, flags)
 		return manga.map { item ->
+			val visibleOptions = if (item.id in protectedReading) options and COUNTER.inv() else options
 			val row = toListModelImpl(
 				manga = item,
 				mode = mode,
-				options = options and SAVED.inv(),
+				options = visibleOptions and SAVED.inv(),
 				override = overrides[item.id].takeUnless { item.id in privateOnly },
 				unreadCount = unread?.getUnreadCountOrNull(item.id),
 				chapterReadingProgress = unread?.getProgress(item.id, settings.progressIndicatorMode),

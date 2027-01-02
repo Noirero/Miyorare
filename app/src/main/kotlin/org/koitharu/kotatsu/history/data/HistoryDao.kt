@@ -56,6 +56,14 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract suspend fun findPublicNormal(offset: Int, limit: Int): List<HistoryWithManga>
 
+	// The chapter cache has no space. A Private visit alone cannot supply a public unread count.
+	@Query(
+		"""SELECT p.manga_id FROM history p WHERE p.manga_id IN (:ids) AND p.space != 0
+			AND NOT EXISTS(SELECT 1 FROM history n WHERE n.manga_id = p.manga_id AND n.space = 0 AND n.deleted_at = 0)
+			AND NOT EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = p.manga_id AND f.deleted_at = 0)""",
+	)
+	abstract suspend fun privateReadingOnlyIds(ids: Collection<Long>): List<Long>
+
 	@Transaction
 	@Query(
 		"""
