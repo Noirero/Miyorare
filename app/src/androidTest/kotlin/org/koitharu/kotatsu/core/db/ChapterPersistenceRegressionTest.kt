@@ -1293,10 +1293,17 @@ class ChapterPersistenceRegressionTest {
 								onClick = { reads++ }, onDownloadClick = { downloads++ }, onManageClick = {}, onPersonalClick = { editing.value = true }, onNoteClick = {})
 							ChapterNoteSearch(query.value, { query.value = it }, { exits++ })
 						}
-						if (editing.value) ChapterPersonalEditor(item, false, { editing.value = false }, { rating, note ->
-							metadata.value = ChapterPersonalMetadata.normalized(rating, note)
-							editing.value = false
-						})
+						if (editing.value) ChapterPersonalEditor(
+							item = item,
+							saving = false,
+							privateSpace = false,
+							notesAllowed = true,
+							onDismiss = { editing.value = false },
+							onSave = { rating, note ->
+								metadata.value = ChapterPersonalMetadata.normalized(rating, note)
+								editing.value = false
+							},
+						)
 					}
 				}
 			}
