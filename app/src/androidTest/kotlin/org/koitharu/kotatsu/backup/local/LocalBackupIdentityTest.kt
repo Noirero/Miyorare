@@ -3543,6 +3543,7 @@ class LocalBackupIdentityTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val file = File.createTempFile("chapter_personal_", ".zip", context.cacheDir)
 		try {
+			val restoredManga = MangaBackup(checkNotNull(database.getMangaDao().find(owner.id)))
 			ZipOutputStream(file.outputStream()).use { repository.createBackup(it, null) }
 			ZipInputStream(file.inputStream()).use { input ->
 				while (true) {
@@ -3566,6 +3567,26 @@ class LocalBackupIdentityTest {
 			ZipInputStream(old.toByteArray().inputStream()).use { repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null) }
 			assertEquals(annotation.copy(note = null), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
 			assertEquals(annotation.note, database.getReadingNotesDao().find(owner.id, annotation.source, annotation.url, 0)?.text)
+
+			old.reset()
+			val legacyChapter = org.koitharu.kotatsu.backup.local.data.model.ChapterPersonalBackup(annotation)
+			val legacy = MangaWithChaptersBackup(restoredManga, personalMetadata = listOf(legacyChapter))
+			ZipOutputStream(old).use {
+				it.putNextEntry(ZipEntry(BackupSection.CHAPTERS.entryName))
+				it.write(zipJson.encodeToString(listOf(legacy)).encodeToByteArray())
+			}
+			database.clearAllTables()
+			val notes = database.getReadingNotesDao()
+			notes.edit(owner.id, annotation.source, annotation.url, 1, "Private note")
+			suspend fun restoreLegacy() = ZipInputStream(old.toByteArray().inputStream()).use {
+				assertTrue(repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null).isAllSuccess)
+			}
+			restoreLegacy()
+			assertEquals(annotation.note, notes.find(owner.id, annotation.source, annotation.url, 0)?.text)
+			notes.edit(owner.id, annotation.source, annotation.url, 0, null)
+			restoreLegacy()
+			assertNull(notes.find(owner.id, annotation.source, annotation.url, 0)?.text)
+			assertEquals("Private note", notes.find(owner.id, annotation.source, annotation.url, 1)?.text)
 		} finally { file.delete() }
 	}
 

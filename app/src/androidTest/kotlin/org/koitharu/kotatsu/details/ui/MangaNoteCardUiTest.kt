@@ -59,7 +59,13 @@ class MangaNoteCardUiTest {
 		val note = mutableStateOf("ملاحظة 🌱")
 		compose.setContent {
 			val (preset, dark) = variant.value
-			val colors = miyorareThemeColors(preset, "#D62232", dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED)
+			val colors = miyorareThemeColors(
+				preset = preset,
+				customAccent = "#D62232",
+				darkTheme = dark,
+				amoled = false,
+				effectLevel = VisualEffectLevel.BALANCED,
+			)
 			CompositionLocalProvider(
 				LocalLayoutDirection provides LayoutDirection.Rtl,
 				LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.45f),
